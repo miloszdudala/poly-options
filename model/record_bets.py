@@ -71,12 +71,11 @@ ARCHIVED = ["archive/2026-11-06_max_size"]
 BOOKS = [(BETS, SETTLEMENTS, PERFORMANCE)] + [
     (f"{d}/BETS.md", f"{d}/SETTLEMENTS.md", f"{d}/PERFORMANCE.md") for d in ARCHIVED]
 LAST_CYCLE = HERE / "store" / "record_last_cycle"      # not in git
-# The option chain changed source (Cboe -> Nasdaq) on 2026-11-27. Until the new
-# chain has been checked, new bets go to this file (same table, outside the
-# repo, nothing committed) and not to proof/. Set to None to record to proof/
-# again. Settlements of the bets already in proof/ are recorded as before.
-VALIDATION: Path | None = (Path.home() / "poly-options-results"
-                           / "2026-11-27_nasdaq_validation" / "BETS.md")
+# A path here sends new bets to that file (same table, outside the repo,
+# nothing committed) instead of proof/, while a changed input is checked;
+# settlements are recorded as before. None records to proof/. Used for the
+# Nasdaq chain 2026-11-27..12-02.
+VALIDATION: Path | None = None
 MAX_BOOK_AGE = pd.Timedelta(minutes=15)                # older cycles are skipped, not recorded late
 MARKET_ID_COLUMN = 3
 SETTLED_ID_COLUMN = 2
