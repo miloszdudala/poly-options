@@ -270,12 +270,25 @@ def quote_times(cycle_id: str) -> pd.Series:
 
 
 def cboe_spot(cycle_id: str) -> pd.DataFrame:
-    """Cboe's own underlying quote for the cycle: the fallback spot, 15 min old."""
+    """The stock price of the chain's own time, 15 min old: what its IVs are
+    inverted at, and the fallback spot.
+
+    Cboe's underlying quote is as old as its options. Nasdaq's is live while its
+    options are `NASDAQ_DELAY` old (2026-12-02: changes correlate 0.55-0.65 with
+    Tiingo at no lag, ~0 at 15 min), so its rows take the 5-minute bar open at
+    the fetch minus that delay; the live price only if there is no bar.
+    """
     df = _q(f"""
-        select symbol, last_price, iv30 from {_src('underlying_quotes')}
+        select symbol, source, last_price, iv30, fetched_at_utc from {_src('underlying_quotes')}
         where cycle_id = '{cycle_id}' and {CHAIN_SOURCES}
     """)
-    return df
+    nasdaq = df["source"] == "nasdaq"
+    if nasdaq.any():
+        quoted = (pd.to_datetime(df.loc[nasdaq, "fetched_at_utc"], format="ISO8601", utc=True)
+                  - NASDAQ_DELAY)
+        then = spot_at(quoted, df.loc[nasdaq, "symbol"])
+        df.loc[nasdaq, "last_price"] = then.fillna(df.loc[nasdaq, "last_price"])
+    return df[["symbol", "last_price", "iv30"]]
 
 
 def live_quotes(cycle_id: str) -> pd.DataFrame:
