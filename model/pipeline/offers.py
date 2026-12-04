@@ -12,6 +12,11 @@ win probability less `yes_premium` on a YES. A bet clears when
 `value - cost >= min_ev` and `(value - cost) / cost >= min_roi`; above
 `dear_price` the floors are `dear_min_ev` / `dear_min_roi`. A floor at or below
 -1 is no floor. Open in CLAUDE.md: only `yes_premium` (2c) is approved.
+`min_ev_worst` (off when absent): the bet must also clear this EV at the end
+of the option quotes worse for it - the win probability from `fair_bid` for a
+YES, `1 - fair_ask` for a NO (`core.quote_ends`, needs `gates.quote_ends`).
+A filter on top of the mid-priced fair, not a change to it: decided
+2026-12-04 at 1.5c for the live paper book only.
 
 An **offer** is a bet that clears the bar, with the most of the book that still
 clears it (`max_usd`, walking the ladder as `fills.py` would) and the highest
@@ -58,6 +63,21 @@ class Bar:
     dear_min_ev: float = 0.03
     dear_min_roi: float = 0.02
     yes_premium: float = 0.0
+    min_ev_worst: float | None = None
+
+    def worst_floor_ok(self, row, side: str, cost: float) -> tuple[bool, float]:
+        """With `min_ev_worst`: whether the bet still clears it at the end of
+        the option quotes worse for it (YES at the options' bid, NO at their
+        ask), and the highest cost per share that does. Off: (True, inf)."""
+        if self.min_ev_worst is None:
+            return True, math.inf
+        if not hasattr(row, "fair_bid"):
+            raise ValueError("bar.min_ev_worst needs gates.quote_ends: true")
+        worst = row.fair_bid if side == YES else 1.0 - row.fair_ask
+        worst = self.value(worst, side)
+        if not math.isfinite(worst):
+            return False, -math.inf
+        return worst - cost >= self.min_ev_worst, worst - self.min_ev_worst
 
     def value(self, win_prob: float, side: str) -> float:
         return win_prob - (self.yes_premium if side == YES else 0.0)
@@ -144,7 +164,10 @@ def make_offers(priced: pd.DataFrame, asks: pd.DataFrame, venue_fee, bar: Bar, f
             cost = ask + fee(ask)
             if not bar.clears(value, cost, ask):
                 continue
-            limit = bar.limit(value, ask)
+            worst_ok, worst_limit = bar.worst_floor_ok(row, side, cost)
+            if not worst_ok:
+                continue
+            limit = min(bar.limit(value, ask), worst_limit)
             max_usd = sum(t["cost_usd"] for t in walk_ladder(ladder, limit, math.inf, fee, **fills))
             if max_usd <= 0:
                 continue

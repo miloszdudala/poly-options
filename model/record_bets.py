@@ -1,4 +1,5 @@
-"""Add the `live_paper` config's bets (the MVP plus the vol-jump gate, from 2026-11-23) to proof/live_data/BETS.md at the moment they are decided,
+"""Add the `live_paper` config's bets (the MVP plus the vol-jump gate from 2026-11-23 and
+the worst-quote filter from 2026-12-04) to proof/live_data/BETS.md at the moment they are decided,
 and their results to proof/live_data/SETTLEMENTS.md once Polymarket has resolved them.
 
     .venv/bin/python model/record_bets.py

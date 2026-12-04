@@ -132,6 +132,51 @@ def price(cycle: Cycle, config: dict) -> pd.DataFrame:
         markets = fn(cycle, params) if step == "markets" else fn(markets, cycle, params)
         if markets.empty:
             break
+    if config["gates"].get("quote_ends") and markets is not None and not markets.empty:
+        markets = quote_ends(markets, cycle, config)
+    return markets
+
+
+class OneEnd:
+    """A cycle whose options are priced at their bid or their ask instead of
+    the mid; everything else is the cycle's own."""
+
+    def __init__(self, cycle: Cycle, end: str):
+        self._cycle, self._end = cycle, end
+        self._memo = {k: v for k, v in cycle._memo.items()
+                      if k != "smiles" and not (isinstance(k, tuple) and k[0] == "chain")}
+
+    def __getattr__(self, name):
+        return getattr(self._cycle, name)
+
+    def memo(self, key, compute):
+        if key not in self._memo:
+            self._memo[key] = compute()
+        return self._memo[key]
+
+    def chain(self, symbols: tuple[str, ...]) -> pd.DataFrame:
+        return self.memo(("chain", symbols),
+                         lambda: self._cycle.chain(symbols).assign(
+                             mid=lambda d: d[self._end]))
+
+
+def quote_ends(markets: pd.DataFrame, cycle: Cycle, config: dict) -> pd.DataFrame:
+    """`fair_bid` / `fair_ask`: each tradeable market's fair re-priced by the
+    same vol and prob steps with every option at its bid / its ask, the ends
+    of what the option market allows. `fair` itself is untouched; the bar's
+    `min_ev_worst` reads these (`gates.quote_ends: true`, 2026-12-04)."""
+    ok = markets["tradeable"].fillna(False).astype(bool)
+    markets["fair_bid"] = markets["fair_ask"] = float("nan")
+    if not ok.any():
+        return markets
+    for end in ("bid", "ask"):
+        view = OneEnd(cycle, end)
+        x = markets[ok].copy()
+        for step in ("vol", "prob"):
+            params = dict(config[step])
+            params.pop("before_minutes", None)
+            x = get(step, params.pop("use"))(x, view, params)
+        markets.loc[ok, f"fair_{end}"] = x["fair"].values
     return markets
 
 

@@ -124,3 +124,18 @@ def test_the_earnings_gate_holds_until_the_report_and_lets_go_after(monkeypatch)
                       "fetched_at_utc": ["2026-11-17T18:00:00Z", "2026-11-18T15:00:00Z",
                                          "2026-11-17T18:00:00Z"]})
     assert list(gates.earnings_inside(m, None, {})) == [True, False, False]
+
+
+def test_the_worst_end_floor_judges_yes_on_the_bid_and_no_on_the_ask():
+    from types import SimpleNamespace
+    from pipeline.offers import Bar
+    row = SimpleNamespace(fair_bid=0.20, fair_ask=0.30)
+    bar = Bar(min_ev_worst=0.015)
+    assert bar.worst_floor_ok(row, "YES", 0.18)[0]           # 0.20 - 0.18 = 2c
+    assert not bar.worst_floor_ok(row, "YES", 0.19)[0]       # 1c
+    assert bar.worst_floor_ok(row, "NO", 0.68)[0]            # 0.70 - 0.68 = 2c
+    assert not bar.worst_floor_ok(row, "NO", 0.69)[0]
+    assert not bar.worst_floor_ok(SimpleNamespace(fair_bid=float("nan"), fair_ask=0.3), "YES", 0.1)[0]
+    assert Bar().worst_floor_ok(SimpleNamespace(), "YES", 0.5)[0]     # off: nothing to read
+    with pytest.raises(ValueError):
+        bar.worst_floor_ok(SimpleNamespace(), "YES", 0.5)

@@ -15,6 +15,11 @@ rules out the markets it catches (`gate` = its reason). Available gates:
 | `vol_jump` | barrier vol (`vol_cal`) moved more than `max_rel_vol_change` (relative) from the chain `vol.before_minutes` earlier, or there is no earlier vol. The chain is ~15 min delayed, so the last observed move stands in for the unseen one; the touch probability moves at most 0.48 x the relative vol change, so 0.041 caps it at ~2pp | decided 2026-11-23 for the live paper book only (`live_paper`) |
 | `deadline_day` | books read during the deadline's own session (`T_sessions <= 1`). There the simulation carries only `f` of the variance the options quote (see `prob.variance`), so it understates touches | temporary, 2026-11-27, live paper book only (`live_paper`), until the cause is fixed |
 | `opening` | books read in the first `opening_minutes` (30) after the 9:30 ET open | decided 2026-11-16: option vols jump ~3x more per 15 min then, and replayed bets placed then lost (-2% vs +6% later) |
+
+`quote_ends: true` (not a gate, rules nothing out): after the gates, every
+tradeable market is re-priced with the options at their bid and at their ask
+(`core.quote_ends`, columns `fair_bid` / `fair_ask`) for the bar's
+`min_ev_worst`. Live paper book only, 2026-12-04.
 """
 from __future__ import annotations
 

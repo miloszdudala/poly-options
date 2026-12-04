@@ -7,8 +7,15 @@
 # the simulation gets only f (~0.6) of the variance the options quote for the
 # rest of that session, and the complete fix (prob.variance: per_segment)
 # overstates touches until a second error is understood.
+# Plus, from 2026-12-04: a bet must still have EV >= 1.5c when the options
+# are priced at the end of their quotes worse for it (YES from the options'
+# bid, NO from their ask). A filter on wide option quotes; the fair stays the
+# mid's. Replay 09-16..11-19: cuts 70 of 677 bets, which promised $3.76 and
+# earned $0.59.
 extends: mvp
 vol: {before_minutes: 15}
 gates:
   drop: [opening, touch_pending, deadline_day, no_fair, vol_jump, deep_otm, earnings_gap, earnings_inside, quote_ahead_of_book]
   max_rel_vol_change: 0.041
+  quote_ends: true
+bar: {min_ev_worst: 0.015}
