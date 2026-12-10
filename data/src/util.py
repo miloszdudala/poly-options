@@ -376,3 +376,11 @@ def chunked(items: Iterable, size: int) -> Iterable[list]:
             batch = []
     if batch:
         yield batch
+
+
+def is_resolved(market: dict) -> bool:
+    """Whether Gamma says the market is resolved. Markets not resolved through
+    UMA (from December 2026) leave `umaResolutionStatus` empty and use
+    `resolutionStatus`; a UMA status, such as a dispute, is always obeyed."""
+    status = market.get("umaResolutionStatus") or market.get("resolutionStatus") or ""
+    return status.lower() == "resolved"

@@ -24,7 +24,7 @@ from __future__ import annotations
 
 from config import markets_cfg
 from storage import read_meta, write_meta, write_table
-from util import Http, get_logger, utc_iso
+from util import Http, get_logger, is_resolved, utc_iso
 
 log = get_logger("poly.events")
 
@@ -93,10 +93,7 @@ def _all_resolved(event: dict) -> bool:
     markets = event.get("markets") or []
     if not markets:
         return bool(event.get("closed"))
-    return all(
-        m.get("closed") and (m.get("umaResolutionStatus") or "").lower() == "resolved"
-        for m in markets
-    )
+    return all(m.get("closed") and is_resolved(m) for m in markets)
 
 
 def refresh_events(http: Http, cycle_id: str, slugs: list[str] | None = None) -> dict:

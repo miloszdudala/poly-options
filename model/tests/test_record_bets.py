@@ -124,6 +124,13 @@ def test_an_unresolved_or_disputed_market_gets_no_row(market):
     assert rb.settlement_row(BET, market, WRITTEN) is None
 
 
+def test_a_market_resolved_without_uma_is_settled():
+    market = _resolved('["1", "0"]', status=None) | {"resolutionStatus": "resolved"}
+    assert _cells(rb.settlement_row(BET, market, WRITTEN))[-3:] == ["Yes", "0.00", "-28.14"]
+    disputed = market | {"umaResolutionStatus": "disputed"}
+    assert rb.settlement_row(BET, disputed, WRITTEN) is None
+
+
 def test_a_bet_stays_unsettled_only_until_its_row_exists():
     bets = HEADER + "| " + " | ".join(BET) + " |\n"
     assert rb.unsettled(bets, HEADER) == [BET]

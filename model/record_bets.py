@@ -55,6 +55,7 @@ from pipeline.core import Cycle, NotReady, price  # noqa: E402
 from pipeline.inputs import BARS_LAG  # noqa: E402
 from pipeline.offers import Bar, make_offers  # noqa: E402
 from pipeline.sizing import Book  # noqa: E402
+from util import is_resolved  # noqa: E402
 
 sys.dont_write_bytecode, _bytecode = True, sys.dont_write_bytecode   # keep proof/ to its files
 sys.path.insert(0, str(REPO / "proof"))
@@ -315,7 +316,7 @@ def settlement_row(bet: list[str], market: dict, written_at) -> str | None:
     """A row for a resolved market; None while it is unresolved or in dispute.
     Only what BETS.md does not already say, joined on the market ID. Outcome 0
     is what a YES buys and outcome 1 what a NO buys."""
-    if (market.get("umaResolutionStatus") or "").lower() != "resolved":
+    if not is_resolved(market):
         return None
     prices = [float(x) for x in json.loads(market["outcomePrices"])]
     if sorted(prices) not in ([0.0, 1.0], [0.5, 0.5]):

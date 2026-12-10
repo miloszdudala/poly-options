@@ -12,7 +12,7 @@ from typing import Any
 from config import markets_cfg
 from poly_parse import parse_market, parse_ticker
 from storage import raw_enabled, read_meta, write_meta, write_raw_once, write_table
-from util import Http, get_logger, utc_iso
+from util import Http, get_logger, is_resolved, utc_iso
 
 log = get_logger("poly.discover")
 
@@ -114,13 +114,13 @@ def parse_outcome_prices(value: Any) -> list[float] | None:
 
 
 def resolution_result(market: dict, outcomes: list[str]) -> str | None:
-    """The winning outcome label, once UMA has resolved the market.
+    """The winning outcome label, once Polymarket has resolved the market.
 
     Gamma pins `outcomePrices` to exactly 1/0 on resolution, so the label whose
     price is 1 won. Anything else (a 50-50 settlement, or an unresolved but
     closed market) is returned as None and the raw prices are stored alongside.
     """
-    if (market.get("umaResolutionStatus") or "").lower() != "resolved":
+    if not is_resolved(market):
         return None
     prices = parse_outcome_prices(market.get("outcomePrices"))
     if not prices or len(prices) != len(outcomes):
