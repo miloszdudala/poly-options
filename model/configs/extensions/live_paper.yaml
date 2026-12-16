@@ -12,10 +12,12 @@
 # bid, NO from their ask). A filter on wide option quotes; the fair stays the
 # mid's. Replay 09-16..11-19: cuts 70 of 677 bets, which promised $3.76 and
 # earned $0.59.
+# Plus, from 2026-12-16: no 8% return floor, only the cents. The floor bound
+# only at costs of 37.5c-90c, where it asked for up to 7c of EV.
 extends: mvp
 vol: {before_minutes: 15}
 gates:
   drop: [opening, touch_pending, deadline_day, no_fair, vol_jump, deep_otm, earnings_gap, earnings_inside, quote_ahead_of_book]
   max_rel_vol_change: 0.041
   quote_ends: true
-bar: {min_ev_worst: 0.015}
+bar: {min_roi: 0, min_ev_worst: 0.015}
