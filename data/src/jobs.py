@@ -231,7 +231,7 @@ def _intraday_discovery(run: Run) -> None:
 def job_daily(run: Run) -> None:
     """Post-close refresh of everything slow-moving."""
     import kalshi
-    from poly_books import collect_price_history, collect_resolutions
+    from poly_books import collect_resolutions
     from poly_discover import discover
     from options import collect_options
     from reference import collect_rates
@@ -253,8 +253,6 @@ def job_daily(run: Run) -> None:
     markets = tracked_markets() or markets
     run.counts["resolutions"] = collect_resolutions(run.http, markets, run.cycle_id)
     run.counts["kalshi_resolutions"] = kalshi.collect_resolutions(run.http, run.cycle_id)
-    run.counts["poly_price_history"] = collect_price_history(
-        run.http, markets, run.cycle_id)
 
     # Daily yfinance pass: an independent cross-check on Cboe quotes, kept off
     # the 15-minute path where it cost ~406 s of a 15-minute budget.
