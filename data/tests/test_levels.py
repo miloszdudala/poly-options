@@ -93,3 +93,21 @@ class TestStrikeFilterObject:
         f.accepts("TSLA", 5.0, 356.0)
         assert f.kept == 1 and f.dropped == 1
         assert "50%" in f.summary()
+
+
+def test_tracked_deadlines_by_underlying(monkeypatch):
+    """Polymarket's end date in New York time, a proxy for commodities, and the
+    day inside a Kalshi ticker."""
+    import levels
+
+    meta = {"poly_markets_latest": {"markets": [
+                {"ticker": "NVDA", "end_date": "2026-12-25T21:00:00Z"},
+                {"ticker": "NVDA", "end_date": "2027-01-01T02:00:00Z"},     # 31 Dec, 21:00 New York
+                {"ticker": "WTI", "end_date": "2026-12-31T21:00:00Z"},
+                {"ticker": None, "end_date": "2026-12-31T21:00:00Z"}]},
+            "kalshi_markets_latest": {"markets": [
+                {"series_ticker": "KXINXU", "ticker": "KXINXU-26DEC17H1500-T7119.9999"},
+                {"series_ticker": "UNKNOWN", "ticker": "X-26DEC17"}]}}
+    monkeypatch.setattr(levels, "read_meta", lambda name: meta.get(name))
+    assert levels.tracked_deadlines() == {"NVDA": {"2026-12-25", "2026-12-31"},
+                                          "USO": {"2026-12-31"}, "SPX": {"2026-12-17"}}

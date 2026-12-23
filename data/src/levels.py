@@ -12,10 +12,12 @@ OPEN's to +279%, so a fixed band would silently drop the very strikes needed.
 from __future__ import annotations
 
 import collections
+import datetime as dt
+import re
 
-from config import markets_cfg
+from config import markets_cfg, underlyings_cfg
 from storage import read_meta
-from util import get_logger
+from util import get_logger, market_tz, parse_iso
 
 log = get_logger("levels")
 
@@ -48,6 +50,39 @@ def tracked_levels() -> dict[str, set[float]]:
                     out[symbol].add(float(value))
                 except (TypeError, ValueError):
                     continue
+
+    return dict(out)
+
+
+# 'KXINXU-26DEC17H1500-T7119.9999': the day a Kalshi market closes is in its ticker.
+KALSHI_DAY = re.compile(r"-(\d{2}[A-Z]{3}\d{2})")
+
+
+def tracked_deadlines() -> dict[str, set[str]]:
+    """underlying symbol -> the days (ISO, New York) tracked markets end on.
+
+    A market on WTI, gold, silver or the dollar index counts for the ETF whose
+    options stand in for it (`options.proxies`).
+    """
+    out: dict[str, set[str]] = collections.defaultdict(set)
+    proxies = underlyings_cfg()["options"].get("proxies", {}) or {}
+
+    for market in (read_meta("poly_markets_latest") or {}).get("markets", []):
+        end = parse_iso(market.get("end_date"))
+        if market.get("ticker") and end:
+            symbol = proxies.get(market["ticker"], market["ticker"])
+            out[symbol].add(end.astimezone(market_tz()).date().isoformat())
+
+    series_map = markets_cfg()["kalshi"].get("series_underlying", {}) or {}
+    for market in (read_meta("kalshi_markets_latest") or {}).get("markets", []):
+        symbol = series_map.get(market.get("series_ticker"))
+        found = KALSHI_DAY.search(market.get("ticker") or "")
+        if not symbol or not found:
+            continue
+        try:
+            out[symbol].add(dt.datetime.strptime(found.group(1), "%y%b%d").date().isoformat())
+        except ValueError:
+            continue
 
     return dict(out)
 

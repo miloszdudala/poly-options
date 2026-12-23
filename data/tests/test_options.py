@@ -115,3 +115,22 @@ def test_nasdaq_skips_a_symbol_it_has_no_chain_for():
 
     spx = next(u for u in underlyings() if u.symbol == "SPX")
     assert fetch_nasdaq(None, spx, "cycle") == ([], [])
+
+
+def test_a_cycle_asks_only_for_the_first_expiry_after_each_deadline():
+    """Weekly deadline on a holiday Friday (25 Dec) with no expiry that day, a
+    daily and a month-end deadline: one expiry each, past deadlines dropped."""
+    from options import cycle_expiries
+
+    listed = ["2026-12-23", "2026-12-24", "2026-12-28", "2026-12-31", "2027-01-08"]
+    got = cycle_expiries(listed, {"2026-12-16", "2026-12-23", "2026-12-25", "2026-12-31"},
+                         today=dt.date(2026, 12, 23))
+    assert got == ["2026-12-23", "2026-12-28", "2026-12-31"]
+    assert cycle_expiries(listed, {"2027-02-01"}, today=dt.date(2026, 12, 23)) == []
+
+
+def test_yfinance_without_a_tracked_deadline_asks_for_nothing():
+    from config import underlyings
+    from options import fetch_yfinance
+
+    assert fetch_yfinance(underlyings()[0], "cycle", [], deadlines=set()) == ([], [])

@@ -76,8 +76,12 @@ LAST_CYCLE = HERE / "store" / "record_last_cycle"      # not in git
 # A path here sends new bets to that file (same table, outside the repo,
 # nothing committed) instead of proof/, while a changed input is checked;
 # settlements are recorded as before. None records to proof/. Used for the
-# Nasdaq chain 2026-11-27..12-02.
-VALIDATION: Path | None = None
+# Nasdaq chain 2026-11-27..12-02 and for the yfinance chain from 2026-12-23.
+VALIDATION: Path | None = (Path.home() / "poly-options-results"
+                           / "2026-12-23_yahoo_validation" / "BETS.md")
+# Only cycles before this day (UTC) go to VALIDATION; from it on, to proof/.
+# Decided 2026-12-23: no bets in proof/ for the rest of that week.
+VALIDATION_UNTIL = "20261228"
 MAX_BOOK_AGE = pd.Timedelta(minutes=15)                # older cycles are skipped, not recorded late
 MARKET_ID_COLUMN = 3
 SETTLED_ID_COLUMN = 2
@@ -264,7 +268,8 @@ def record_cycle(cycle_id: str) -> bool:
     store.bars_5m = lambda: bars_with_today(stored, today)   # this process only
 
     try:
-        trial = VALIDATION.read_text() if VALIDATION and VALIDATION.exists() else ""
+        trial_file = VALIDATION if VALIDATION and cycle_id[:8] < VALIDATION_UNTIL else None
+        trial = trial_file.read_text() if trial_file and trial_file.exists() else ""
         bets, _ = decide(cycle_id, config, market_ids(read_main(REPO)) | market_ids(trial))
     except NotReady as exc:         # SPY's bars are behind: the next run tries again
         print(f"  {exc}", file=sys.stderr)
@@ -276,17 +281,17 @@ def record_cycle(cycle_id: str) -> bool:
         questions = questions_for([p.market_id for p in bets])
         rows = "".join(table_row(p, written_at, code, questions.get(p.market_id, ""))
                        for p in bets)
-        if VALIDATION:
-            VALIDATION.parent.mkdir(parents=True, exist_ok=True)
+        if trial_file:
+            trial_file.parent.mkdir(parents=True, exist_ok=True)
             head = "" if trial else "".join(read_main(REPO).splitlines(keepends=True)[:2])
-            with VALIDATION.open("a") as out:
+            with trial_file.open("a") as out:
                 out.write(head + rows)
         else:
             append_to_main(REPO, rows, f"{len(bets)} bet(s) from cycle {cycle_id}")
     LAST_CYCLE.parent.mkdir(parents=True, exist_ok=True)
     LAST_CYCLE.write_text(cycle_id)
     left_out = f", left out {' '.join(stale)}" if stale else ""
-    print(f"{cycle_id}: {len(bets)} bet(s){' (validation file)' if VALIDATION else ''}{left_out}")
+    print(f"{cycle_id}: {len(bets)} bet(s){' (validation file)' if trial_file else ''}{left_out}")
     return True
 
 

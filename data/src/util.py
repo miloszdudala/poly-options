@@ -334,10 +334,12 @@ class Http:
         )
 
 
-def yf_pause() -> None:
-    """Randomised pause between yfinance calls."""
+def yf_pause(every_cycle: bool = False) -> None:
+    """Randomised pause between yfinance calls; a shorter one on the every-cycle path."""
     cfg = markets_cfg()["http"]
-    time.sleep(random.uniform(cfg["yf_pause_min"], cfg["yf_pause_max"]))
+    low, high = (cfg["yf_cycle_pause_min"], cfg["yf_cycle_pause_max"]) if every_cycle else (
+        cfg["yf_pause_min"], cfg["yf_pause_max"])
+    time.sleep(random.uniform(low, high))
 
 
 def parallel_map(func, items: list, workers: int = 8) -> list:

@@ -198,12 +198,24 @@ def market_book_times(cycle_id: str) -> pd.DataFrame:
 # ---------------------------------------------------------- option chain
 
 EXTRA_ROOTS = {"SPX": "SPXW", "NDX": "NDXP"}     # standard weeklies with their own root
-# The per-cycle chain: Cboe to 2026-11-19, Nasdaq from 2026-11-27 (same schema,
-# and at the close both carry the same composite quotes). Never both in a cycle.
+# The per-cycle chain: Cboe to 2026-11-19, Nasdaq 2026-11-27..12-17 (same
+# schema, and at the close both carry the same composite quotes), yfinance from
+# 2026-12-23. Never two of them in one cycle: see `_chain_sources`.
 CHAIN_SOURCES = "source in ('cboe', 'nasdaq')"
 # Nasdaq publishes no quote or trade time. Its chain is taken to be this old
 # when fetched: the "at least 15 minutes" it states. An assumption (2026-11-27).
 NASDAQ_DELAY = pd.Timedelta(minutes=15)
+
+
+@functools.lru_cache(maxsize=512)
+def _chain_sources(cycle_id: str) -> str:
+    """The SQL test for the cycle's chain rows: yfinance only where the cycle
+    has no Cboe or Nasdaq row (the daily pass stored yfinance beside them)."""
+    rows = _q(f"""
+        select count(*) n from {_src('option_quotes')}
+        where cycle_id = '{cycle_id}' and {CHAIN_SOURCES}
+    """)
+    return CHAIN_SOURCES if rows["n"].iloc[0] else "source = 'yfinance'"
 
 
 def option_chain(cycle_id: str, symbols: tuple[str, ...] | None = None) -> pd.DataFrame:
@@ -214,9 +226,11 @@ def option_chain(cycle_id: str, symbols: tuple[str, ...] | None = None) -> pd.Da
     59 vol points at p90 on those against 2 points on liquid ones. MODELS 3.2's
     filter is `open_interest >= 100 or volume > 0`, and `bid > 0`.
 
-    yfinance rows are never returned: its IV runs 9-11 vol points low on
-    identical bid/ask (FINDINGS section 4), and this engine recomputes IV
-    anyway, so the only thing yfinance could contribute is a worse quote.
+    yfinance's own IV is never used (it ran 9-11 vol points low on identical
+    bid/ask, FINDINGS section 4): the engine inverts the mid itself. Its
+    `volume` is that of the contract's last trading day, so it counts as zero
+    unless the last trade is of the cycle's own day (2026-12-15: 3,453 near
+    contracts carried an older day's volume; with this rule 99.1% equal Nasdaq).
 
     Only the standard contracts: the symbol's root must be the ticker itself
     (or SPXW / NDXP for the indexes). From 2026-11-02 Cboe's SPY, NVDA and TSLA
@@ -230,14 +244,18 @@ def option_chain(cycle_id: str, symbols: tuple[str, ...] | None = None) -> pd.Da
         where = f"and underlying in ({joined})"
     other_roots = " or ".join(f"(underlying = '{u}' and root = '{r}')"
                               for u, r in EXTRA_ROOTS.items())
+    day = pd.Timestamp(cycle_date(cycle_id), tz=EASTERN).tz_convert("UTC").isoformat()
     df = _q(f"""
         select underlying, contract_symbol, option_type, expiry, strike,
                bid, ask, last_price, last_trade_time_utc, volume, open_interest,
                source_iv, source_delta
-        from (select *, regexp_extract(contract_symbol, '^[A-Z]+') as root
-              from {_src('option_quotes')})
-        where cycle_id = '{cycle_id}' and {CHAIN_SOURCES}
-          and bid > 0 and (open_interest >= 100 or volume > 0) {where}
+        from (select * replace (case when source = 'yfinance' and coalesce(
+                         try_cast(last_trade_time_utc as timestamptz) < timestamptz '{day}',
+                         true) then 0 else volume end as volume),
+                     regexp_extract(contract_symbol, '^[A-Z]+') as root
+              from {_src('option_quotes')}
+              where cycle_id = '{cycle_id}' and {_chain_sources(cycle_id)})
+        where bid > 0 and (open_interest >= 100 or volume > 0) {where}
           and (root = underlying or {other_roots})
     """)
     df["expiry"] = pd.to_datetime(df["expiry"], errors="coerce")
@@ -254,13 +272,14 @@ def quote_times(cycle_id: str) -> pd.Series:
     our fetch time, and 15 minutes after the newest print inside it.
 
     Nasdaq's rows carry no trade times: there it is the fetch time less
-    `NASDAQ_DELAY`.
+    `NASDAQ_DELAY`. yfinance's do, and its newest print trails the fetch by 15
+    minutes as Cboe's did (2026-12-22, seven tickers: 14.9-16.0 min).
     """
     df = _q(f"""
         select underlying, max(last_trade_time_utc) quote_time,
                max(case when source = 'nasdaq' then fetched_at_utc end) nasdaq_fetch
         from {_src('option_quotes')}
-        where cycle_id = '{cycle_id}' and {CHAIN_SOURCES} and bid > 0
+        where cycle_id = '{cycle_id}' and {_chain_sources(cycle_id)} and bid > 0
         group by 1
     """)
     stamps = pd.to_datetime(df["quote_time"], format="ISO8601", utc=True, errors="coerce")
@@ -277,17 +296,22 @@ def cboe_spot(cycle_id: str) -> pd.DataFrame:
     options are `NASDAQ_DELAY` old (2026-12-02: changes correlate 0.55-0.65 with
     Tiingo at no lag, ~0 at 15 min), so its rows take the 5-minute bar open at
     the fetch minus that delay; the live price only if there is no bar.
+    yfinance's stock price is treated the same way, at its chain's quote time.
     """
     df = _q(f"""
         select symbol, source, last_price, iv30, fetched_at_utc from {_src('underlying_quotes')}
-        where cycle_id = '{cycle_id}' and {CHAIN_SOURCES}
+        where cycle_id = '{cycle_id}' and {_chain_sources(cycle_id)}
     """)
-    nasdaq = df["source"] == "nasdaq"
-    if nasdaq.any():
-        quoted = (pd.to_datetime(df.loc[nasdaq, "fetched_at_utc"], format="ISO8601", utc=True)
-                  - NASDAQ_DELAY)
-        then = spot_at(quoted, df.loc[nasdaq, "symbol"])
-        df.loc[nasdaq, "last_price"] = then.fillna(df.loc[nasdaq, "last_price"])
+    quoted = (pd.to_datetime(df["fetched_at_utc"], format="ISO8601", utc=True)
+              - NASDAQ_DELAY).where(df["source"] == "nasdaq")
+    yahoo = df["source"] == "yfinance"
+    if yahoo.any():
+        quoted = quoted.where(~yahoo, pd.to_datetime(df["symbol"].map(quote_times(cycle_id)),
+                                                     utc=True))
+    known = quoted.notna()
+    if known.any():
+        then = spot_at(quoted[known], df.loc[known, "symbol"])
+        df.loc[known, "last_price"] = then.fillna(df.loc[known, "last_price"])
     return df[["symbol", "last_price", "iv30"]]
 
 

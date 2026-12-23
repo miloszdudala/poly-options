@@ -72,7 +72,10 @@ options:
     level_margin: 0.10   # ...or within 10% of any tracked market level
     enabled: true
 
-  # yfinance duplicates Cboe, which is richer and 14x faster (29s vs ~406s for
-  # all 25 tickers). It runs once a day as an independent cross-check instead of
-  # on every 15-minute cycle. Set true to go back to every cycle.
-  yfinance_every_cycle: false
+  # The per-cycle chain since 2026-12-23 (Cboe blocked 2026-11-20, Nasdaq silent
+  # from 2026-12-17). Every cycle asks only for the expiries tracked markets
+  # need: the first at or after each market's last day (~90 calls). The daily
+  # job still takes every expiry in the horizon (~406 s for all 25 tickers).
+  yfinance_every_cycle: true
+  # A market on the left is priced from the options of the ETF on the right.
+  proxies: {WTI: USO, XAUUSD: GLD, XAGUSD: SLV, DXY: UUP}

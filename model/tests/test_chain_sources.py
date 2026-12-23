@@ -1,0 +1,37 @@
+"""Which option rows a cycle is priced from."""
+import pandas as pd
+
+import store
+
+
+def _row(cycle, source, contract, volume, last_trade, bid=1.0):
+    return {"cycle_id": cycle, "fetched_at_utc": "2026-12-23T15:30:00+00:00", "source": source,
+            "underlying": "NVDA", "contract_symbol": contract, "option_type": "call",
+            "expiry": "2026-12-24", "strike": 130.0, "bid": bid, "ask": bid + 0.1,
+            "last_price": 1.0, "last_trade_time_utc": last_trade, "volume": volume,
+            "open_interest": 10.0, "source_iv": None, "source_delta": None}
+
+
+def test_yfinance_is_read_only_without_another_source_and_stale_volume_is_zero(tmp_path):
+    yahoo, both = "20261223T153000Z-aaaaaa", "20261223T223000Z-bbbbbb"
+    rows = [_row(yahoo, "yfinance", "NVDA261224C00130000", 50.0, "2026-12-23T15:14:00+00:00"),
+            # last traded the day before: its volume is not today's, and with
+            # open interest under 100 the contract is not worth believing
+            _row(yahoo, "yfinance", "NVDA261224C00140000", 50.0, "2026-12-22T20:59:00+00:00"),
+            _row(yahoo, "yfinance", "NVDA261224C00150000", 50.0, None),
+            _row(both, "nasdaq", "NVDA261224C00130000", 7.0, None),
+            _row(both, "yfinance", "NVDA261224C00135000", 50.0, "2026-12-23T20:59:00+00:00")]
+    folder = tmp_path / "option_quotes" / "date=2026-12-23"
+    folder.mkdir(parents=True)
+    pd.DataFrame(rows).to_parquet(folder / "part.parquet", index=False)
+    before = store.ROOT
+    try:
+        store.use(tmp_path)
+        chain = store.option_chain(yahoo)
+        assert chain["contract_symbol"].tolist() == ["NVDA261224C00130000"]
+        assert chain["volume"].tolist() == [50.0]
+        assert store.quote_times(yahoo)["NVDA"] == pd.Timestamp("2026-12-23T15:14:00+00:00")
+        assert store.option_chain(both)["contract_symbol"].tolist() == ["NVDA261224C00130000"]
+        assert store.option_chain(both)["volume"].tolist() == [7.0]
+    finally:
+        store.use(before)

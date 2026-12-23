@@ -1,8 +1,8 @@
-"""Option chains from Nasdaq (Cboe until 2026-11-19) delayed quotes and yfinance.
+"""Option chains: yfinance from 2026-12-23 (Cboe's delayed quotes until
+2026-11-19, Nasdaq's 2026-11-27..12-17).
 
-Both sources are collected when available so they can be cross-checked. The
-source's own IV/greeks are stored verbatim but treated as unverified; we keep
-every raw input needed to recompute IV ourselves later.
+The source's own IV/greeks are stored verbatim but treated as unverified; we
+keep every raw input needed to recompute IV ourselves later.
 """
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import datetime as dt
 import re
 
 from config import Underlying, markets_cfg, underlyings_cfg
-from levels import StrikeFilter
+from levels import StrikeFilter, tracked_deadlines
 from storage import raw_enabled, write_raw, write_table
 from util import Http, get_logger, market_tz, now_utc, parse_iso, utc_iso, yf_pause
 
@@ -67,6 +67,17 @@ def select_expiries(expiries: list[str], today: dt.date | None = None) -> list[s
 
 
 # --------------------------------------------------------------------- Cboe
+
+
+def cycle_expiries(expiries: list[str], deadlines: set[str],
+                   today: dt.date | None = None) -> list[str]:
+    """The first expiry at or after each deadline that has not passed: all the
+    every-cycle pass asks for, one request each."""
+    today = today or now_utc().astimezone(market_tz()).date()
+    listed = sorted({str(text)[:10] for text in expiries})
+    picked = {next((e for e in listed if e >= day), None)
+              for day in deadlines if day >= today.isoformat()}
+    return sorted(picked - {None})
 
 
 def fetch_cboe(http: Http, und: Underlying, cycle_id: str,
@@ -274,17 +285,29 @@ def fetch_nasdaq(http: Http, und: Underlying, cycle_id: str,
 
 
 def fetch_yfinance(und: Underlying, cycle_id: str, failures: list,
-                   strikes: "StrikeFilter | None" = None,
-                   spot: float | None = None) -> tuple[list[dict], list[dict]]:
-    """yfinance chain + spot. Never raises: one bad ticker must not stop the run."""
+                   strikes: "StrikeFilter | None" = None, spot: float | None = None,
+                   deadlines: set[str] | None = None) -> tuple[list[dict], list[dict]]:
+    """yfinance chain + spot. Never raises: one bad ticker must not stop the run.
+
+    With `deadlines` (the every-cycle pass) only the first expiry at or after
+    each of those days is asked for, the pause is short, and the stock price is
+    the one that comes with the chain. Without (the daily pass) it is every
+    expiry in the horizon.
+    """
     import yfinance as yf
 
+    every_cycle = deadlines is not None
+    if every_cycle and not deadlines:
+        return [], []                   # no tracked market needs this chain
     fetched_at = utc_iso()
     rows: list[dict] = []
-    spot: list[dict] = []
+    spot_rows: list[dict] = []
     try:
         ticker = yf.Ticker(und.yf_symbol)
-        expiries = select_expiries(list(ticker.options or []))
+        listed = list(ticker.options or [])
+        expiries = select_expiries(listed)
+        if every_cycle:
+            expiries = cycle_expiries(expiries, deadlines)
     except Exception as exc:
         failures.append({"venue": "yfinance", "identifier": und.symbol,
                          "url": f"yf:{und.yf_symbol}", "error": f"expiries: {exc}",
@@ -294,8 +317,9 @@ def fetch_yfinance(und: Underlying, cycle_id: str, failures: list,
     if not expiries:
         log.info("%s: no yfinance expiries in horizon (no chain?)", und.symbol)
 
+    quote: dict = {}
     for expiry in expiries:
-        yf_pause()
+        yf_pause(every_cycle)
         try:
             chain = ticker.option_chain(expiry)
         except Exception as exc:
@@ -303,6 +327,8 @@ def fetch_yfinance(und: Underlying, cycle_id: str, failures: list,
                              "url": f"yf:{und.yf_symbol}", "error": str(exc),
                              "failed_at_utc": utc_iso()})
             continue
+        quote = getattr(chain, "underlying", None) or quote
+        spot = spot or quote.get("regularMarketPrice")
         for kind, frame in (("call", chain.calls), ("put", chain.puts)):
             for rec in frame.to_dict("records"):
                 if strikes and not strikes.accepts(und.symbol, rec.get("strike"), spot):
@@ -325,6 +351,8 @@ def fetch_yfinance(und: Underlying, cycle_id: str, failures: list,
                     "last_price": rec.get("lastPrice"),
                     # yfinance's own per-contract quote timestamp.
                     "last_trade_time_utc": last_trade.isoformat() if last_trade is not None and str(last_trade) != "NaT" else None,
+                    # Of the contract's last trading day, not of today: the
+                    # reader (model/store.py) counts it only if that day is today.
                     "volume": rec.get("volume"),
                     "open_interest": rec.get("openInterest"),
                     "source_iv": rec.get("impliedVolatility"),
@@ -336,10 +364,26 @@ def fetch_yfinance(und: Underlying, cycle_id: str, failures: list,
                     "in_the_money": rec.get("inTheMoney"),
                 })
 
+    if every_cycle:
+        if quote.get("regularMarketPrice"):
+            stamp = quote.get("regularMarketTime")
+            spot_rows.append({
+                "cycle_id": cycle_id, "fetched_at_utc": fetched_at,
+                "source": "yfinance", "symbol": und.symbol,
+                "last_price": quote.get("regularMarketPrice"),
+                "bid": None, "ask": None, "bid_size": None, "ask_size": None,
+                "open": quote.get("regularMarketOpen"), "high": quote.get("regularMarketDayHigh"),
+                "low": quote.get("regularMarketDayLow"),
+                "prev_close": quote.get("regularMarketPreviousClose"),
+                "volume": quote.get("regularMarketVolume"), "iv30": None,
+                "source_quote_time_utc": utc_iso(dt.datetime.fromtimestamp(stamp, dt.timezone.utc)) if stamp else None,
+            })
+        return rows, spot_rows
+
     yf_pause()
     try:
         fast = ticker.fast_info
-        spot.append({
+        spot_rows.append({
             "cycle_id": cycle_id, "fetched_at_utc": fetched_at,
             "source": "yfinance", "symbol": und.symbol,
             "last_price": fast.get("lastPrice") if hasattr(fast, "get") else fast.last_price,
@@ -355,7 +399,7 @@ def fetch_yfinance(und: Underlying, cycle_id: str, failures: list,
                          "url": f"yf:{und.yf_symbol}", "error": str(exc),
                          "failed_at_utc": utc_iso()})
 
-    return rows, spot
+    return rows, spot_rows
 
 
 def collect_options(http: Http, underlyings: list[Underlying], cycle_id: str,
@@ -364,16 +408,18 @@ def collect_options(http: Http, underlyings: list[Underlying], cycle_id: str,
 
     Cboe was the per-cycle source until it was blocked on 2026-11-20: all 25
     tickers in ~29 s, with bid/ask sizes, greeks and per-contract quote times.
-    Nasdaq replaces it (bid/ask, volume and open interest only; no SPX).
-    yfinance costs ~406 s for
-    the same tickers because every expiry is a separate paced request, so by
-    default it runs only in the daily job, as an independent cross-check.
+    Nasdaq replaced it (bid/ask, volume and open interest only; no SPX) until
+    it stopped answering on 2026-12-17. yfinance is the per-cycle source from
+    2026-12-23: every expiry is a separate request, so a cycle asks only for
+    the expiries tracked markets need, and the daily job (`include_yfinance`)
+    for all of them (~406 s).
     """
-    # The per-cycle chain: Nasdaq from 2026-11-27, Cboe before (now blocked).
     feeds = [(name, fetch) for name, fetch in (("cboe", fetch_cboe), ("nasdaq", fetch_nasdaq))
              if markets_cfg()[name].get("enabled", True)]
+    deadlines = None
     if include_yfinance is None:
         include_yfinance = underlyings_cfg()["options"].get("yfinance_every_cycle", False)
+        deadlines = tracked_deadlines() if include_yfinance else None
 
     strikes = StrikeFilter()
     opt_rows: list[dict] = []
@@ -397,9 +443,12 @@ def collect_options(http: Http, underlyings: list[Underlying], cycle_id: str,
             if spot_got:
                 spot = spot_got[0].get("last_price")
 
-        if include_yfinance:
+        # Its calls do not go through `http`, so the run's deadline is checked here.
+        if include_yfinance and not (deadlines is not None and http.past_deadline()):
             try:
-                rows, spot_got = fetch_yfinance(und, cycle_id, http.failures, strikes, spot)
+                rows, spot_got = fetch_yfinance(
+                    und, cycle_id, http.failures, strikes, spot,
+                    None if deadlines is None else deadlines.get(und.symbol, set()))
             except Exception:
                 log.exception("yfinance failed for %s", und.symbol)
                 rows, spot_got = [], []

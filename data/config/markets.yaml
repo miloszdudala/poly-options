@@ -114,11 +114,13 @@ cboe:
   base: https://cdn.cboe.com/api/global/delayed_quotes/options
   enabled: false
 
-# The option chains from 2026-11-27. No key; one request per ticker.
+# The option chains 2026-11-27..12-17. No key; one request per ticker. From
+# 2026-12-17 15:14 UTC it accepts the connection and never answers. The chains
+# come from yfinance since 2026-12-23 (underlyings.yaml: yfinance_every_cycle).
 nasdaq:
   base: https://api.nasdaq.com/api/quote
   limit: 20000          # rows per request: above any chain we ask for (NDX ~6,400)
-  enabled: true
+  enabled: false
 
 rates:
   treasury_bill_csv: "https://home.treasury.gov/resource-center/data-chart-center/interest-rates/daily-treasury-rates.csv/{year}/all?type=daily_treasury_bill_rates&field_tdr_date_value={year}&page&_format=csv"
@@ -135,6 +137,9 @@ http:
   # Randomised pause between yfinance calls, seconds.
   yf_pause_min: 0.4
   yf_pause_max: 1.3
+  # The same on the every-cycle path (~90 calls a cycle).
+  yf_cycle_pause_min: 0.1
+  yf_cycle_pause_max: 0.3
 
 schedule:
   market_tz: America/New_York
