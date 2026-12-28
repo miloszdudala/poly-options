@@ -30,3 +30,15 @@ deadline's own day (4, 11 and 18 December).
 | 18 Dec | 0 | 0 | 27 runs started, none completed |
 | 21 Dec | 0 | 0 | 11 runs started, none completed |
 | 22 Dec | 0 | 0 | 13 runs started, none completed |
+
+## 2026-12-28: 148 bets removed
+
+The 148 bets recorded on 28 December between 15:00 and 16:33 UTC were priced
+wrongly and have been removed from `BETS.md`. The code's exchange calendar
+ended on 31 December 2026, so options expiring in January were treated as
+expiring that day. This week's markets were priced from them, with far too high
+a volatility: all 148 bets were YES, with a promised edge of 31 cents a share
+on average against 4-5 cents before.
+
+None had settled. The calendar now runs to the end of 2027. The removed rows remain
+in the git history (last present in commit `789a001`).
