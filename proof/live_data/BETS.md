@@ -221,3 +221,4 @@
 | 2026-12-28 15:52:25 | 2026-12-28 15:45:21 | 2026-12-31 21:00:00 | 8044311 | Will Rocket Lab USA, Inc. (RKLB) hit (LOW) $44 Week of December 28 2026? | YES | 1.00 | 0.030 | 0.03 | 34.8% | 0.32 | cd36e1e |
 | 2026-12-28 15:52:25 | 2026-12-28 15:45:21 | 2026-12-31 21:00:00 | 8043799 | Will Microsoft Corporation (MSFT) hit (HIGH) $517.50 Week of December 28 2026? | YES | 1.00 | 0.030 | 0.03 | 27.0% | 0.24 | cd36e1e |
 | 2026-12-28 15:52:25 | 2026-12-28 15:45:21 | 2026-12-31 21:00:00 | 8043842 | Will Microsoft Corporation (MSFT) hit (LOW) $457.50 Week of December 28 2026? | YES | 1.00 | 0.560 | 0.57 | 88.3% | 0.31 | cd36e1e |
+| 2026-12-28 15:59:34 | 2026-12-28 15:55:39 | 2026-12-31 21:00:00 | 8044264 | Will Opendoor Technologies Inc. (OPEN) hit (HIGH) $1.50 Week of December 28 2026? | YES | 1.00 | 0.110 | 0.11 | 37.5% | 0.26 | 7a78982 |
