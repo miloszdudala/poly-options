@@ -17,7 +17,7 @@ TRADING_DAYS = 252.0
 
 
 @functools.lru_cache(maxsize=8)
-def nyse_sessions(start: str = "2025-12-01", end: str = "2026-12-31") -> pd.DataFrame:
+def nyse_sessions(start: str = "2025-12-01", end: str = "2027-12-31") -> pd.DataFrame:
     """Open and close of every NYSE session in the window, in UTC.
 
     `pandas_market_calendars` honours half days (the close is 13:00 ET on
