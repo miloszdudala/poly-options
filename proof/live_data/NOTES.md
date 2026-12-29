@@ -42,3 +42,10 @@ on average against 4-5 cents before.
 
 None had settled. The calendar now runs to the end of 2027. The removed rows remain
 in the git history (last present in commit `789a001`).
+
+## 2026-12-29: the bar goes from 3 to 2 cents
+
+From the session of 29 December a bet needs a promised EV of 2 cents a share
+instead of 3 (still 3 cents when the ask is above 90 cents). The reason is the
+number of bets: with more of them, one bet decides less of a week. No bet
+recorded before that day changes.
