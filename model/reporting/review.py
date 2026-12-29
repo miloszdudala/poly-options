@@ -246,7 +246,7 @@ def print_periods(v: pd.DataFrame, models: list[str]) -> None:
         print(_bold(SUMMARY_HEAD.replace("model       ", "model / when")))
         for m in models:
             part = v[v["model"] == m]
-            for label in sorted(part[column].unique()):
+            for label in part.sort_values("opened")[column].unique():
                 print(summary_line(f"{m} {label}", summarize(part[part[column] == label])))
             print()
 

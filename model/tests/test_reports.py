@@ -8,7 +8,7 @@ import pytest
 
 import lab
 from pipeline import config as configs
-from reporting import results
+from reporting import results, review
 
 
 def row(**kw):
@@ -75,3 +75,13 @@ def test_a_mixed_resolved_sample_gets_the_share_and_no_sermon():
     note = results._selection_note({"positions_resolved": 40, "resolved_yes_share": 0.35,
                                 "resolved_on_no": 20})
     assert "35%" in note and "selection" not in note
+
+
+def test_the_review_lists_weeks_in_order_across_new_year(capsys):
+    held = {"model": "m", "status": "settled", "val_ask": 1.0, "cost": 0.4, "shares": 1.0,
+            "move_c": 0.0, "stale": False, "pnl_ask": 0.6, "pnl_sell": 0.6, "unsold": 0.0}
+    review.print_periods(pd.DataFrame([
+        {**held, "opened": pd.Timestamp(day, tz="UTC")}
+        for day in ("2027-01-05 15:00", "2026-12-21 15:00", "2026-12-29 15:00")]), ["m"])
+    weeks = [line.split()[2] for line in capsys.readouterr().out.splitlines() if line.startswith("m wk")]
+    assert weeks == ["12-21", "12-28", "01-04"]
