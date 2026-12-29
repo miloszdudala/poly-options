@@ -6,10 +6,10 @@ and their results to proof/live_data/SETTLEMENTS.md once Polymarket has resolved
     .venv/bin/python model/record_bets.py              # results only
 
 Bets: the collector starts it on every session cycle as soon as the books are
-stored (`data/src/jobs.py`). The bets it decides on are checked once more just
-before they are written (`reread`): their own books and the stock prices are
-read again, and a bet is recorded, at the new price, only if it still clears
-the bar and its barrier was not touched meanwhile. A cycle with bets adds rows
+stored (`data/src/jobs.py`). A bet is the offer of that moment: its price and
+its chance are both of the first read. Some offers last a second, so just before
+the bets are written their books are read again (`reread`), and a bet whose offer
+is gone by then is dropped: we might not have been in time. A cycle with bets adds rows
 to the end of the file on `main`, commits and pushes; one without commits
 nothing. A cycle that cannot be priced at once is skipped, never recorded late.
 Launchd runs it every five minutes for the results.
@@ -58,12 +58,11 @@ import store  # noqa: E402
 import pipeline  # noqa: E402,F401  (registers the step variants)
 import replay  # noqa: E402
 from config import markets_cfg, underlyings  # noqa: E402
-from live import fetch_live  # noqa: E402
 from poly_books import _levels  # noqa: E402
 from pipeline import config as configs, markets as markets_step  # noqa: E402
 from pipeline.core import Cycle, NotReady, price  # noqa: E402
 from pipeline.inputs import BARS_LAG  # noqa: E402
-from pipeline.offers import Bar, make_offers  # noqa: E402
+from pipeline.offers import SIDE_INDEX, Bar, make_offers  # noqa: E402
 from pipeline.sizing import Book  # noqa: E402
 from util import Http, chunked, is_resolved, steady_seconds, utc_iso  # noqa: E402
 
@@ -92,8 +91,8 @@ VALIDATION: Path | None = (Path.home() / "poly-options-results"
 # Only cycles before this day (UTC) go to VALIDATION; from it on, to proof/.
 # Decided 2026-12-23: no bets in proof/ for the rest of that week.
 VALIDATION_UNTIL = "20261228"
-# The fair is as old as the cycle's books: a second read later than this is not
-# compared with it (the laptop slept, the network hung) and nothing is recorded.
+# A second read later than this (the laptop slept, the network hung) does not
+# tell whether we would have been in time, and nothing is recorded.
 MAX_REREAD_AGE = pd.Timedelta(minutes=2)
 REREAD_SECONDS = 15                                    # budget for the second read
 PUSH_SECONDS = 30                                      # a hung push would hold LOCK for good
@@ -223,16 +222,12 @@ def tickers_behind(recent: pd.DataFrame, symbols: list[str], stamp: pd.Timestamp
 # ------------------------------------------------------------------ the model
 
 
-def reread(cycle: Cycle, wanted: pd.DataFrame) -> tuple[pd.DataFrame, set[str], pd.Timestamp]:
-    """The `wanted` markets' books and stock prices, read again now: their asks,
-    the markets whose barrier is still untouched, and the time of the read.
-    A market whose book or price does not come back is simply not in them."""
+def reread(cycle: Cycle, market_ids: set[str]) -> tuple[pd.DataFrame, pd.Timestamp]:
+    """These markets' asks, read again now, and the time of the read. A market
+    whose book does not come back is simply not in them."""
     http = Http(deadline=steady_seconds() + REREAD_SECONDS)
-    live = {row["symbol"]: row for row in fetch_live(http, cycle.id)}
-    untouched = {m.market_id for m in wanted.itertuples()
-                 if m.ticker in live and not touched_since(m, live[m.ticker])}
     books = cycle.books
-    tokens = (books[books["market_id"].astype(str).isin(untouched)]
+    tokens = (books[books["market_id"].astype(str).isin(market_ids)]
               [["token_id", "market_id", "outcome_index"]].drop_duplicates("token_id"))
     meta = {str(t.token_id): {"market_id": str(t.market_id), "outcome_index": t.outcome_index}
             for t in tokens.itertuples()}
@@ -245,57 +240,48 @@ def reread(cycle: Cycle, wanted: pd.DataFrame) -> tuple[pd.DataFrame, set[str], 
             if token in meta:
                 rows += _levels(book, meta[token], cycle.id, utc_iso())
     asks = pd.DataFrame([r for r in rows if r["side"] == "ask"])
-    return asks, untouched, pd.Timestamp.now(tz="UTC")
+    return asks, pd.Timestamp.now(tz="UTC")
 
 
-def touched_since(market, live: dict) -> bool:
-    """Whether the live price is beyond the barrier, or the day's high / low
-    reached it after the cycle read them."""
-    up = market.contract_type == "hit_up"
-    sign = 1 if up else -1
-    level = sign * market.level
-    extreme = live["high" if up else "low"]          # `before` is missing without a first live read
-    before = getattr(market, "day_high" if up else "day_low", float("nan"))
-    return bool(sign * live["last_price"] >= level
-                or (extreme is not None and sign * extreme >= level
-                    and not sign * before >= level))
+def still_offered(bet: replay.Position, asks: pd.DataFrame) -> bool:
+    """Whether `asks` still hold the bet's shares at the price it paid or better."""
+    if asks.empty:
+        return False
+    same = ((asks["market_id"].astype(str) == bet.market_id)
+            & (asks["outcome_index"] == SIDE_INDEX[bet.side])
+            & (asks["price"] <= bet.fills[-1].price + 1e-9))
+    return asks.loc[same, "size"].sum() >= bet.shares
 
 
 def decide(cycle_id: str, config: dict, held: set[str],
            second_read=None) -> tuple[list[replay.Position], pd.Timestamp]:
     """One cycle through the replay's own steps: the new bets, and their clock.
-    With `second_read` (`reread`), only the bets that clear the bar again on it,
-    at its prices; the fair stays the cycle's."""
+    With `second_read` (`reread`), only the bets whose offer is still there on
+    it; their price, chance and time stay the first read's."""
     fee = replay._build("fee", config)
     model = replay._build("sizing", config)
+    account = replay._build("account", config)
     fills = dict(config["fills"])
-    bar = Bar(**config["bar"])
     types = markets_step.contract_types(config["markets"])
     cycle = Cycle(cycle_id, types, replay._build("venue", config))
     now = cycle.now
-    priced = price(cycle, config)
-
-    def buy(markets, asks, when, only=None) -> dict:
-        account = replay._build("account", config)
-        offers, behind = make_offers(markets, asks, fee, bar, fills, held, when)
-        offers = [o for o in offers if only is None or (o.market_id, o.side) in only]
-        bought, taken = {}, set(held)
-        for order in model.decide(offers, Book(cash=account.cash())) or []:
-            replay._fill(order, behind, bought, taken, account, fee, fills, cycle_id, when)
-        return bought
-
-    bought = buy(priced, cycle.asks, now)
-    if second_read and bought:
-        wanted = priced[priced["market_id"].isin({market_id for market_id, _ in bought})]
-        asks, untouched, when = second_read(cycle, wanted)
-        if when - now > MAX_REREAD_AGE:
-            raise NotReady(f"{cycle_id}: second read {(when - now).total_seconds():.0f} s "
+    offers, behind = make_offers(price(cycle, config), cycle.asks, fee, Bar(**config["bar"]),
+                                 fills, held, now)
+    bought, taken = {}, set(held)
+    for order in model.decide(offers, Book(cash=account.cash())) or []:
+        replay._fill(order, behind, bought, taken, account, fee, fills, cycle_id, now)
+    bets = list(bought.values())
+    if second_read and bets:
+        asks, when = second_read(cycle, {bet.market_id for bet in bets})
+        late = when - now
+        if late > MAX_REREAD_AGE:
+            raise NotReady(f"{cycle_id}: second read {late.total_seconds():.0f} s "
                            "after the first, nothing recorded")
-        again = buy(wanted[wanted["market_id"].isin(untouched)], asks, when, only=set(bought))
-        print(f"  {cycle_id}: {len(again)} of {len(bought)} bet(s) still clear the bar "
-              f"{(when - now).total_seconds():.0f} s later")
-        bought, now = again, when
-    return list(bought.values()), now
+        kept = [bet for bet in bets if still_offered(bet, asks)]
+        print(f"  {cycle_id}: {len(kept)} of {len(bets)} offer(s) still there "
+              f"{late.total_seconds():.0f} s later")
+        bets = kept
+    return bets, now
 
 
 def questions_for(ids: list[str]) -> dict[str, str]:

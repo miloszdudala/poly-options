@@ -249,62 +249,50 @@ def cycle_with_bets(synthetic_store):
     pytest.fail("no synthetic cycle has a bet")
 
 
-def _second_read(change=0.0, seconds=20, touched=()):
-    def read(cycle, wanted):
-        ids = set(wanted["market_id"]) - set(touched)
+def _second_read(change=0.0, seconds=20, gone=(), size=None):
+    def read(cycle, market_ids):
+        ids = set(market_ids) - set(gone)
         asks = cycle.asks[cycle.asks["market_id"].astype(str).isin(ids)].copy()
         asks["price"] += change
-        return asks, ids, cycle.now + pd.Timedelta(seconds=seconds)
+        if size is not None:
+            asks["size"] = size * (asks["depth_rank"] == 0)
+        return asks, cycle.now + pd.Timedelta(seconds=seconds)
     return read
 
 
 def _bought(bets):
-    return {(b.market_id, b.side, round(b.cost_usd, 9)) for b in bets}
+    return {(b.market_id, b.side, round(b.cost_usd, 9), b.win_prob, b.entry_at) for b in bets}
 
 
-def test_unchanged_books_keep_every_bet_at_the_time_of_the_second_read(cycle_with_bets):
+@pytest.mark.parametrize("change", [0.0, -0.05])
+def test_an_offer_still_there_is_recorded_as_first_seen(cycle_with_bets, change):
+    """Also when it got cheaper: the lower price belongs to a later chance."""
     cycle_id, config, first, now = cycle_with_bets
-    again, when = rb.decide(cycle_id, config, set(), second_read=_second_read())
-    assert _bought(again) == _bought(first)
-    assert when == now + pd.Timedelta(seconds=20) and {b.entry_at for b in again} == {when}
+    again, when = rb.decide(cycle_id, config, set(), second_read=_second_read(change))
+    assert _bought(again) == _bought(first) and when == now
 
 
-def test_a_bet_whose_price_ran_away_or_barrier_was_touched_is_not_recorded(cycle_with_bets):
+def test_an_offer_gone_dearer_or_too_small_by_the_second_read_is_dropped(cycle_with_bets):
     cycle_id, config, first, _ = cycle_with_bets
-    assert rb.decide(cycle_id, config, set(), second_read=_second_read(change=0.5))[0] == []
+    assert rb.decide(cycle_id, config, set(), second_read=_second_read(change=0.001))[0] == []
+    assert rb.decide(cycle_id, config, set(), second_read=_second_read(size=0.9))[0] == []
     gone = first[0].market_id
-    left, _ = rb.decide(cycle_id, config, set(), second_read=_second_read(touched=[gone]))
+    left, _ = rb.decide(cycle_id, config, set(), second_read=_second_read(gone=[gone]))
     assert _bought(left) == {b for b in _bought(first) if b[0] != gone}
+    everything = {b.market_id for b in first}
+    assert rb.decide(cycle_id, config, set(), second_read=_second_read(gone=everything))[0] == []
+
+
+def test_no_answer_to_the_second_read_records_nothing(cycle_with_bets):
+    cycle_id, config, _, now = cycle_with_bets
+    assert rb.decide(cycle_id, config, set(),
+                     second_read=lambda cycle, ids: (pd.DataFrame([]), now))[0] == []
 
 
 def test_a_second_read_long_after_the_first_records_nothing(cycle_with_bets):
     cycle_id, config, _, _ = cycle_with_bets
     with pytest.raises(rb.NotReady):
         rb.decide(cycle_id, config, set(), second_read=_second_read(seconds=600))
-
-
-@pytest.mark.parametrize("kind, level, live, touched", [
-    ("hit_up", 110.0, (105, 109, 95), False),
-    ("hit_up", 110.0, (110, 110, 95), True),
-    ("hit_up", 110.0, (105, 111, 95), True),        # printed and came back
-    ("hit_up", 107.0, (105, 108, 95), False),       # the day's high was there before the cycle
-    ("hit_down", 90.0, (95, 109, 91), False),
-    ("hit_down", 90.0, (95, 109, 89), True),
-    ("hit_down", 90.0, (89, 109, 89), True),
-])
-def test_a_touch_between_the_reads_is_seen(kind, level, live, touched):
-    from types import SimpleNamespace
-    market = SimpleNamespace(contract_type=kind, level=level, day_high=108.0, day_low=92.0)
-    assert rb.touched_since(market, dict(zip(("last_price", "high", "low"), live))) is touched
-
-
-def test_without_a_first_live_read_a_high_beyond_the_barrier_counts_as_touched():
-    """One cycle came without Tiingo rows: its frame has no `day_high` at all."""
-    from types import SimpleNamespace
-    market = SimpleNamespace(contract_type="hit_up", level=110.0)
-    live = {"last_price": 105.0, "low": 95.0}
-    assert rb.touched_since(market, {**live, "high": 111.0}) is True
-    assert rb.touched_since(market, {**live, "high": 108.0}) is False
 
 
 def test_a_push_that_hangs_is_given_up_and_left_for_the_next_run(monkeypatch, capsys):
@@ -319,26 +307,22 @@ def test_a_push_that_hangs_is_given_up_and_left_for_the_next_run(monkeypatch, ca
     assert "will retry" in capsys.readouterr().err
 
 
-def test_the_second_read_never_switches_to_the_other_side_of_a_market(cycle_with_bets):
-    """The side chosen on the first read is gone and the other one nearly free."""
+def test_the_second_read_looks_at_the_bets_own_side(cycle_with_bets):
+    """The side bought is gone and the other one nearly free."""
     cycle_id, config, first, _ = cycle_with_bets
     chosen = {(b.market_id, 0 if b.side == "YES" else 1) for b in first}
 
-    def sides_reversed(cycle, wanted):
-        asks, ids, when = _second_read()(cycle, wanted)
+    def sides_reversed(cycle, market_ids):
+        asks, when = _second_read()(cycle, market_ids)
         was_chosen = [pair in chosen for pair in zip(asks["market_id"], asks["outcome_index"])]
-        return asks.assign(price=[0.99 if c else 0.02 for c in was_chosen]), ids, when
+        return asks.assign(price=[0.99 if c else 0.02 for c in was_chosen]), when
     assert rb.decide(cycle_id, config, set(), second_read=sides_reversed)[0] == []
 
 
-def test_the_second_read_takes_the_asks_of_the_untouched_markets_only(monkeypatch):
+def test_the_second_read_asks_for_the_bets_markets_only(monkeypatch):
     from types import SimpleNamespace
     books = pd.DataFrame({"market_id": ["1", "1", "2", "2"], "outcome_index": [0, 1, 0, 1],
                           "token_id": ["1Y", "1N", "2Y", "2N"]})
-    wanted = pd.DataFrame({"market_id": ["1", "2"], "ticker": ["NVDA", "PLTR"], "level": 110.0,
-                           "contract_type": "hit_up", "day_high": 108.0, "day_low": 95.0})
-    live = [{"symbol": "NVDA", "last_price": 105.0, "high": 108.0, "low": 95.0},
-            {"symbol": "PLTR", "last_price": 105.0, "high": 110.5, "low": 95.0}]
     asked = []
 
     class FakeHttp:
@@ -353,9 +337,8 @@ def test_the_second_read_takes_the_asks_of_the_untouched_markets_only(monkeypatc
                     for row in json]
 
     monkeypatch.setattr(rb, "Http", FakeHttp)
-    monkeypatch.setattr(rb, "fetch_live", lambda http, cycle_id: live)
-    asks, untouched, _ = rb.reread(SimpleNamespace(id="c", books=books), wanted)
-    assert untouched == {"1"} and sorted(asked) == ["1N", "1Y"]          # PLTR reached 110
+    asks, _ = rb.reread(SimpleNamespace(id="c", books=books), {"1"})
+    assert sorted(asked) == ["1N", "1Y"]
     assert set(asks["market_id"]) == {"1"} and set(asks["price"]) == {0.40, 0.42}
 
 
@@ -416,7 +399,7 @@ def test_a_touch_only_the_fresh_bars_show_stops_the_bet(recorder):
 def test_a_cycles_bets_are_checked_on_the_second_read(recorder, monkeypatch):
     record, first, _ = recorder
     gone = first[0].market_id
-    monkeypatch.setattr(rb, "reread", _second_read(touched=[gone]))
+    monkeypatch.setattr(rb, "reread", _second_read(gone=[gone]))
     assert record() == {(b.market_id, b.side) for b in first if b.market_id != gone}
 
 
