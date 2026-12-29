@@ -7,6 +7,8 @@ turns the old hourly off-hours sampling back on.
 """
 import datetime as dt
 import plistlib
+import shutil
+import subprocess
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -104,3 +106,25 @@ def test_the_jobs_behind_the_bets_do_not_run_in_the_background(job):
     folder = Path(__file__).resolve().parents[2] / "scheduling"
     settings = plistlib.loads((folder / f"com.polyoptions.{job}.plist").read_bytes())
     assert settings["ProcessType"] == "Standard" and not settings.get("LowPriorityIO")
+
+
+@pytest.mark.parametrize("refusals,code", [(0, 0), (5, 0), (1000, 1)])
+def test_the_installer_waits_for_launchd_and_never_calls_a_refused_job_installed(tmp_path, refusals,
+                                                                                 code):
+    """launchd refuses a job whose old process is still ending. The installer
+    used to say "installed" then, and the job was gone."""
+    repo, tools, calls = tmp_path / "repo", tmp_path / "tools", tmp_path / "calls"
+    shutil.copytree(Path(__file__).resolve().parents[2] / "scheduling", repo / "scheduling")
+    launchctl = (f'echo "$1" >> "{calls}"\n[ "$1" = bootstrap ] || exit 0\n'
+                 f'[ "$(grep -c bootstrap "{calls}")" -gt {refusals} ] && echo loaded >> "{calls}"')
+    for path, body in ((repo / ".venv/bin/python", "exit 0"), (tools / "plutil", "exit 0"),
+                       (tools / "sleep", "exit 0"), (tools / "launchctl", launchctl)):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"#!/bin/bash\n{body}\n")
+        path.chmod(0o755)
+    done = subprocess.run([repo / "scheduling" / "install.sh"], capture_output=True, text=True,
+                          env={"HOME": str(tmp_path), "PATH": f"{tools}:/usr/bin:/bin"})
+    assert done.returncode == code
+    assert (done.stdout.count("installed com.polyoptions.") == calls.read_text().count("loaded")
+            == (0 if code else 3))
+    assert ("NOT running" in done.stderr) is bool(code)

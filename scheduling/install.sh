@@ -48,7 +48,15 @@ for label in "${LABELS[@]}"; do
     plutil -lint "$dst" >/dev/null
 
     launchctl bootout "gui/$UID/$label" 2>/dev/null || true
-    launchctl bootstrap "gui/$UID" "$dst" 2>/dev/null || launchctl load "$dst"
+    # launchd refuses the job until its old process has gone, a few seconds later.
+    for try in {1..30}; do
+        launchctl bootstrap "gui/$UID" "$dst" 2>/dev/null && break
+        if [[ $try == 30 ]]; then
+            echo "error: launchd did not take $label, so it is NOT running. Run this again." >&2
+            exit 1
+        fi
+        sleep 1
+    done
     echo "installed $label"
 done
 
