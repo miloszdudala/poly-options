@@ -381,6 +381,7 @@ def recorder(cycle_with_bets, monkeypatch):
         table["text"], written[:] = text, []
         if bars is not None:
             monkeypatch.setattr(rb, "fetch_recent_bars", lambda symbols: bars)
+        store.session_bars_5m.cache_clear()                    # live, each cycle is a new process
         rb.record_cycle(cycle_id)
         return {(row[3], row[5]) for row in rb.table_rows("".join(written))}
     return record, first, fresh
@@ -400,3 +401,36 @@ def test_a_ticker_whose_bars_are_behind_is_left_out(recorder):
     late = fresh["symbol"].isin(behind) & (fresh["bar_time"] >= pd.Timestamp("2026-09-16T00:00Z"))
     assert record(bars=fresh[~late]) == {(b.market_id, b.side) for b in first
                                          if b.ticker not in behind}
+
+
+def test_a_touch_only_the_fresh_bars_show_stops_the_bet(recorder):
+    """The store's bars end the evening before, so today's touch is only in the fetch."""
+    record, first, fresh = recorder
+    bet = first[0]
+    today = (fresh["symbol"] == bet.ticker) & (fresh["bar_time"] >= bet.entry_at.floor("D"))
+    high_or_low = "high" if bet.contract_type == "hit_up" else "low"
+    fresh.loc[fresh.index[today][0], high_or_low] = bet.level
+    assert (bet.market_id, bet.side) not in record(bars=fresh)
+
+
+def test_a_cycles_bets_are_checked_on_the_second_read(recorder, monkeypatch):
+    record, first, _ = recorder
+    gone = first[0].market_id
+    monkeypatch.setattr(rb, "reread", _second_read(touched=[gone]))
+    assert record() == {(b.market_id, b.side) for b in first if b.market_id != gone}
+
+
+def test_a_git_command_that_hangs_is_cut_off(tmp_path):
+    with pytest.raises(subprocess.TimeoutExpired):
+        rb.git(tmp_path, "-c", "alias.hang=!sleep 5", "hang", timeout=0.2)
+
+
+def test_the_live_book_keeps_the_rules_decided_for_it():
+    from pipeline import config as configs
+    live = configs.load(rb.CONFIG)
+    assert {"opening", "touch_pending", "deadline_day", "vol_jump", "earnings_gap",
+            "earnings_inside", "quote_ahead_of_book"} <= set(live["gates"]["drop"])
+    assert (live["gates"]["opening_minutes"], live["gates"]["max_rel_vol_change"]) == (30, 0.041)
+    assert (live["bar"]["min_ev"], live["bar"]["dear_min_ev"], live["bar"]["min_ev_worst"],
+            live["bar"]["min_roi"]) == (0.02, 0.03, 0.015, 0)
+    assert live["sizing"] == {"use": "fixed_shares", "shares": 1}

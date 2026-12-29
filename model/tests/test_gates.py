@@ -44,6 +44,16 @@ def test_a_report_between_the_deadline_and_the_expiry_blocks(monkeypatch, report
     assert gates.earnings_gap(m, None, {}).tolist() == [blocked]
 
 
+def test_a_report_counts_from_the_moment_it_was_known(monkeypatch):
+    """The markets of one ticker share the look-up only when they ask at the same time."""
+    monkeypatch.setattr(store, "earnings_between", lambda *a, as_of=None: as_of >= NOW)
+    m = pd.DataFrame({"ticker": "NVDA", "deadline": pd.Timestamp("2026-09-18T20:00Z"),
+                      "expiry_close": pd.Timestamp("2026-09-25T20:00Z"),
+                      "fetched_at_utc": [NOW - pd.Timedelta(hours=1), NOW]})
+    assert gates.earnings_inside(m, None, {}).tolist() == [False, True]
+    assert gates.earnings_gap(m, None, {}).tolist() == [False, True]
+
+
 @pytest.mark.parametrize("watched_from,day_high,touched", [
     ("2026-09-14T13:30Z", 191.0, True),      # the day's high is beyond a market watched all day
     ("2026-09-14T13:30Z", 189.0, False),

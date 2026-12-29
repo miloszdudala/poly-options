@@ -5,7 +5,9 @@ truthiness of a 2-tuple, which is always True - so Kalshi ran on every tick for
 as long as that call site existed, silently ignoring interval_minutes. It cost
 ~140 s and ~3x the rows on three ticks in four, and nothing failed loudly.
 """
+import datetime as dt
 import time
+from pathlib import Path
 
 import pytest
 
@@ -116,6 +118,18 @@ def test_bets_are_recorded_right_after_the_books_from_options_read_before_them(s
                              "poly_books_recheck"]
 
 
+def test_the_recorder_is_started_on_the_cycle_it_belongs_to(monkeypatch, tmp_path):
+    started = {}
+    monkeypatch.setattr(jobs.subprocess, "Popen", lambda args, **k: started.update(k, args=args))
+    repo, _ = jobs.REPO, (tmp_path / "data" / "logs").mkdir(parents=True)
+    monkeypatch.setattr(jobs, "REPO", tmp_path)
+    jobs._record_bets("c1")
+    python, script, *rest = started["args"]
+    assert (repo / Path(script).relative_to(tmp_path)).is_file()
+    assert rest == ["--cycle", "c1"] and started["cwd"] == tmp_path
+    assert started["start_new_session"]                        # it outlives the collector
+
+
 @pytest.mark.parametrize("in_hours,levels", [(False, 3), (True, 0)])
 def test_no_bets_are_recorded_out_of_hours_or_without_books(stub, monkeypatch, in_hours, levels):
     monkeypatch.setattr(jobs, "is_regular_hours", lambda *a, **k: in_hours)
@@ -131,7 +145,8 @@ def test_the_daily_job_runs_once_and_then_waits_for_the_next_session(monkeypatch
     meta, ran = {}, []
 
     def daily(run):
-        ran.append(run.cycle_id)
+        run.started -= dt.timedelta(hours=1)                   # as if it took an hour
+        ran.append(run)
         if crash:
             raise RuntimeError("source down")
 
@@ -145,7 +160,9 @@ def test_the_daily_job_runs_once_and_then_waits_for_the_next_session(monkeypatch
                         lambda last: (last is None, ""))
     assert jobs.main(["daily"]) == code
     assert jobs.main(["daily"]) == 0 and len(ran) == 1
-    assert meta["last_daily"]["cycle_id"] == ran[0]
+    # The start, not the end: a late catch-up may end after the next one is due.
+    assert meta["last_daily"] == {"at_utc": util.utc_iso(ran[0].started),
+                                  "cycle_id": ran[0].cycle_id}
     assert jobs.main(["daily", "--force"]) == code and len(ran) == 2
 
     def killed(run):
