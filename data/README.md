@@ -52,7 +52,7 @@ Cadence:
 
 | when | what |
 |---|---|
-| every 15 min, 09:30–16:00 ET on NYSE sessions | Polymarket books, option chains, spot; every tracked event re-read by slug (new barriers, outcomes) |
+| every 5 min, 09:30–16:00 ET on NYSE sessions | option chains, spot, Polymarket books, then the bet recorder; every tracked event re-read by slug (new barriers, outcomes) |
 | once per session, after the first tick's books and options | full Polymarket discovery walk (`discovery.intraday_interval_minutes`); resumes across ticks if the budget runs out |
 | ~hourly within the session | Kalshi books (chosen for the distant expiries, on the view that they do not move faster *(unapproved)*; the daily Kalshi types are priced on these hourly books) |
 | outside the session | **nothing** |
@@ -96,20 +96,19 @@ The fixes make a closed-lid session fail honestly - runs truncate at their
 deadline and say so in `runs.status` - rather than backfilling mislabelled
 books. They do not recover the data. Only staying awake does that.
 
-Snapshots fire on the quarter hour (`StartCalendarInterval`), not on an
+Snapshots fire on clock minutes (`StartCalendarInterval`), not on an
 interval. `StartInterval` does not start counting until the job exits, so a
 ~150 s run pushed every tick ~150 s later: measured gaps of 17.0-18.0 min
-against a nominal 15, costing 5 of 26 snapshots per session and leaving cycles
-at drifting clock times. Calendar entries are absolute, so a slow run delays
-only itself.
+against the 15 of that time, costing 5 of 26 snapshots per session and leaving
+cycles at drifting clock times. Calendar entries are absolute, so a slow run
+delays only itself.
 
-| | local (UTC+7, since 2026-09-21) |
+| | local (Warsaw, since December 2026) |
 |---|---|
-| session | 20:30 → 03:00 |
-| daily job | 04:30 |
-| report job | 05:00 |
-| **awake window** | **20:30 → 05:00** |
-| after the US falls back, 1 Nov 2026 | 21:30 → 06:00 |
+| session | 15:30 → 22:00 |
+| daily job | 23:30, or the first hour the Mac is awake after it |
+| **awake window** | **15:30 → 22:00, then ~15 min for the daily job** |
+| 15-26 March 2027, only the US on summer time | one hour earlier |
 
 The first tick of each session used to start with a full discovery walk. At
 the US open Gamma serves it at ~5 s a page (~0.4 s at 04:30 local), so on
@@ -251,10 +250,10 @@ queries that remember to say so.
 Polymarket book in the same snapshot, at least `recheck_books_after_seconds`
 (30) after the first read finished, under the same `cycle_id`. A level still
 there is one a live trader could have taken after deciding; before it, the
-only check was the next snapshot, 15 minutes on. Order within a snapshot:
-books, recheck, options, Kalshi (hourly), discovery. Options used to come
-after Kalshi; they now land closer to the books, and ~45 s later than before
-on ticks without Kalshi.
+only check was the next snapshot, 15 minutes on. Order within a snapshot,
+since 2026-12-29: options, live prices, books, the bet recorder (started, not
+waited for), recheck, Kalshi (hourly), discovery. Before, the books and the
+recheck came first.
 
 `poly_price_history` fetches a token's whole hourly history the first time it
 sees it (`interval=max`) and one day after that; before 2026-09-18 it only
