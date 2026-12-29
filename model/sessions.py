@@ -8,6 +8,7 @@ interchangeable.
 """
 from __future__ import annotations
 
+import datetime as dt
 import functools
 
 import numpy as np
@@ -17,14 +18,16 @@ TRADING_DAYS = 252.0
 
 
 @functools.lru_cache(maxsize=8)
-def nyse_sessions(start: str = "2025-12-01", end: str = "2027-12-31") -> pd.DataFrame:
-    """Open and close of every NYSE session in the window, in UTC.
+def nyse_sessions(start: str = "2025-12-01", end: str | None = None) -> pd.DataFrame:
+    """Open and close of every NYSE session in the window, in UTC; by default
+    to the end of next year.
 
     `pandas_market_calendars` honours half days (the close is 13:00 ET on
     those) and holidays, which a hand-rolled 09:30-16:00 rule does not.
     """
     import pandas_market_calendars as mcal
 
+    end = end or f"{dt.date.today().year + 1}-12-31"
     sched = mcal.get_calendar("NYSE").schedule(start_date=start, end_date=end)
     return pd.DataFrame({
         "open": pd.to_datetime(sched["market_open"], utc=True).values,
@@ -115,12 +118,16 @@ def deadline_close(end_dates: np.ndarray, sess: pd.DataFrame | None = None) -> n
     A monthly ladder carries `end_date = 2026-10-01T03:59:59Z`, which is
     23:59 ET on 30 September - hours after the last candle anyone could touch a
     barrier on. The deadline that matters is that session's close.
+
+    NaT where the calendar cannot tell: before its first close, or more than a
+    day past its last. On 2026-12-28 it ended three days later, every January
+    expiry became 31 December, and 148 bets were priced from the wrong options.
     """
     sess = nyse_sessions() if sess is None else sess
     closes = sess["close"].values.astype("datetime64[ns]")
-    idx = np.searchsorted(closes, np.asarray(end_dates).astype("datetime64[ns]"),
-                          side="right") - 1
+    ends = np.asarray(end_dates).astype("datetime64[ns]")
+    idx = np.searchsorted(closes, ends, side="right") - 1
     out = np.full(len(idx), np.datetime64("NaT", "ns"), dtype="datetime64[ns]")
-    ok = idx >= 0
+    ok = (idx >= 0) & (ends < closes[-1] + np.timedelta64(1, "D"))
     out[ok] = closes[idx[ok]]
     return out

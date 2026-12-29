@@ -77,6 +77,24 @@ def test_deadline_close_is_nat_before_the_calendar_starts():
     assert pd.isna(pd.Timestamp(got[0]))
 
 
+def test_an_expiry_past_the_calendars_end_is_unknown_not_its_last_session():
+    """On 2026-12-28 the calendar ended on the 31st: January expiries were taken
+    for that day and 148 bets were priced from the wrong options."""
+    from pipeline.vol import expiry_closes
+
+    short = ses.nyse_sessions(end="2026-12-31")
+    expiries = pd.to_datetime(["2026-12-24", "2026-12-31", "2027-01-08", "2027-01-15"])
+    got = expiry_closes(expiries, short)
+    assert got[expiries[0]] == pd.Timestamp("2026-12-24T18:00:00Z")      # half day
+    assert got[expiries[1]] == pd.Timestamp("2026-12-31T21:00:00Z")
+    assert pd.isna(got[expiries[2]]) and pd.isna(got[expiries[3]])
+
+
+def test_the_default_calendar_always_reaches_a_year_ahead():
+    last = pd.Timestamp(ses.nyse_sessions()["close"].iloc[-1])             # UTC, naive
+    assert last > pd.Timestamp.now(tz="UTC").tz_localize(None) + pd.Timedelta(days=360)
+
+
 # ------------------------------------------------- the snapshot session filter
 
 
