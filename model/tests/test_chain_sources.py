@@ -35,3 +35,21 @@ def test_yfinance_is_read_only_without_another_source_and_stale_volume_is_zero(t
         assert store.option_chain(both)["volume"].tolist() == [7.0]
     finally:
         store.use(before)
+
+
+def test_a_question_about_one_cycle_opens_only_its_own_days_files(tmp_path):
+    cycle, elsewhere = "20261223T153000Z-aaaaaa", "20261222T153000Z-cccccc"
+    day, other = (tmp_path / "option_quotes" / f"date={d}" for d in ("2026-12-23", "2026-12-22"))
+    day.mkdir(parents=True), other.mkdir()
+    row = _row(cycle, "yfinance", "NVDA261224C00130000", 50.0, "2026-12-23T15:14:00+00:00")
+    pd.DataFrame([row]).to_parquet(day / "part.parquet", index=False)
+    broken = other / "part.parquet"
+    broken.write_bytes(b"not a parquet file")            # reading it at all would raise
+    before = store.ROOT
+    try:
+        store.use(tmp_path)
+        assert store.option_chain(cycle)["contract_symbol"].tolist() == ["NVDA261224C00130000"]
+        broken.unlink()
+        assert store.option_chain(elsewhere).empty       # no files for that day: no rows, no error
+    finally:
+        store.use(before)

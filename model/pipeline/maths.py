@@ -47,11 +47,12 @@ def bs_price(spot, strike, years, sigma, rate=0.0, is_call=True):
         vol_t = sig * np.sqrt(T)
         d1 = (np.log(S / K) + (r + 0.5 * sig ** 2) * T) / vol_t
         d2 = d1 - vol_t
-        call = S * norm_cdf(d1) - K * np.exp(-r * T) * norm_cdf(d2)
-        put = K * np.exp(-r * T) * norm_cdf(-d2) - S * norm_cdf(-d1)
+        sign = np.where(is_call, 1.0, -1.0)        # a put is the call with both signs turned
+        stock = S * norm_cdf(sign * d1)
+        cash = K * np.exp(-r * T) * norm_cdf(sign * d2)
     intrinsic_call = np.maximum(S - K * np.exp(-r * T), 0.0)
     intrinsic_put = np.maximum(K * np.exp(-r * T) - S, 0.0)
-    priced = np.where(is_call, call, put)
+    priced = np.where(is_call, stock - cash, cash - stock)
     floor = np.where(is_call, intrinsic_call, intrinsic_put)
     return np.where((T <= 0) | (sig <= 0), floor, priced)
 
@@ -85,6 +86,8 @@ def implied_vol(price, spot, strike, years, rate=0.0, is_call=True,
 
     for _ in range(iterations):
         mid = 0.5 * (low + high)
+        if np.all(~bracketed | (mid == low) | (mid == high)):
+            break                     # neighbouring floats: more halvings change nothing
         too_cheap = bs_price(S, K, T, mid, r, call) < price
         low = np.where(too_cheap, mid, low)
         high = np.where(too_cheap, high, mid)

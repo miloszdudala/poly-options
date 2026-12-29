@@ -50,7 +50,7 @@ class Kalshi:
     def books(self, cycle_id: str, contract_types=()) -> pd.DataFrame:
         bids = store._q(f"""
             select cycle_id, fetched_at_utc, ticker, side, depth_rank, price_prob, size
-            from {store._src('kalshi_books')}
+            from {store._src('kalshi_books', store.cycle_date(cycle_id))}
             where cycle_id = '{cycle_id}' and series_ticker in ({self._sql()})
         """)
         return kalshi_asks(bids)

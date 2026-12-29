@@ -73,9 +73,14 @@ def use(root) -> Path:
     return ROOT
 
 
-def _src(table: str) -> str:
-    root = ROOT / table
-    return f"read_parquet('{root}/**/*.parquet', hive_partitioning=true, union_by_name=true)"
+def _src(table: str, date: str | None = None) -> str:
+    """The table as SQL: all of it, or only the files of one `date`. The rows of
+    a cycle in the session are all filed under the date it started, so a
+    question about one need not open the other days' files."""
+    part = f"date={date}/*.parquet" if date else ""
+    if not (part and any((ROOT / table).glob(part))):
+        part = "**/*.parquet"
+    return f"read_parquet('{ROOT / table}/{part}', hive_partitioning=true, union_by_name=true)"
 
 
 @functools.lru_cache(maxsize=1)
@@ -139,9 +144,9 @@ def session_cycles(date: str) -> list[str]:
     run row at all (two hand runs on 2026-09-16) are kept.
     """
     rows = _q(f"""
-        select distinct b.cycle_id from {_src('poly_books')} b
+        select distinct b.cycle_id from {_src('poly_books', date)} b
         where b.date = '{date}'
-          and not exists (select 1 from {_src('runs')} r
+          and not exists (select 1 from {_src('runs', date)} r
                           where r.cycle_id = b.cycle_id
                             and (r.status <> 'ok' or r.duration_seconds > {MAX_CYCLE_SECONDS}))
         order by b.cycle_id
@@ -164,7 +169,7 @@ def books(cycle_id: str, contract_types: tuple[str, ...] = ("hit_up", "hit_down"
         select cycle_id, fetched_at_utc, book_timestamp_utc, market_id, token_id,
                ticker, contract_type, barrier, strike, end_date, period,
                outcome, outcome_index, side, depth_rank, price, size
-        from {_src('poly_books')}
+        from {_src('poly_books', cycle_date(cycle_id))}
         where cycle_id = '{cycle_id}' and contract_type in ({types})
         order by market_id, outcome_index, side, depth_rank
     """)
@@ -185,7 +190,7 @@ def market_book_times(cycle_id: str) -> pd.DataFrame:
         select market_id, ticker, contract_type, barrier, end_date, period,
                max(book_timestamp_utc) book_timestamp_utc,
                max(fetched_at_utc) fetched_at_utc
-        from {_src('poly_books')}
+        from {_src('poly_books', cycle_date(cycle_id))}
         where cycle_id = '{cycle_id}' and contract_type in ('hit_up', 'hit_down')
         group by 1, 2, 3, 4, 5, 6
     """)
@@ -212,7 +217,7 @@ def _chain_sources(cycle_id: str) -> str:
     """The SQL test for the cycle's chain rows: yfinance only where the cycle
     has no Cboe or Nasdaq row (the daily pass stored yfinance beside them)."""
     rows = _q(f"""
-        select count(*) n from {_src('option_quotes')}
+        select count(*) n from {_src('option_quotes', cycle_date(cycle_id))}
         where cycle_id = '{cycle_id}' and {CHAIN_SOURCES}
     """)
     return CHAIN_SOURCES if rows["n"].iloc[0] else "source = 'yfinance'"
@@ -253,7 +258,7 @@ def option_chain(cycle_id: str, symbols: tuple[str, ...] | None = None) -> pd.Da
                          try_cast(last_trade_time_utc as timestamptz) < timestamptz '{day}',
                          true) then 0 else volume end as volume),
                      regexp_extract(contract_symbol, '^[A-Z]+') as root
-              from {_src('option_quotes')}
+              from {_src('option_quotes', cycle_date(cycle_id))}
               where cycle_id = '{cycle_id}' and {_chain_sources(cycle_id)})
         where bid > 0 and (open_interest >= 100 or volume > 0) {where}
           and (root = underlying or {other_roots})
@@ -278,7 +283,7 @@ def quote_times(cycle_id: str) -> pd.Series:
     df = _q(f"""
         select underlying, max(last_trade_time_utc) quote_time,
                max(case when source = 'nasdaq' then fetched_at_utc end) nasdaq_fetch
-        from {_src('option_quotes')}
+        from {_src('option_quotes', cycle_date(cycle_id))}
         where cycle_id = '{cycle_id}' and {_chain_sources(cycle_id)} and bid > 0
         group by 1
     """)
@@ -299,7 +304,8 @@ def cboe_spot(cycle_id: str) -> pd.DataFrame:
     yfinance's stock price is treated the same way, at its chain's quote time.
     """
     df = _q(f"""
-        select symbol, source, last_price, iv30, fetched_at_utc from {_src('underlying_quotes')}
+        select symbol, source, last_price, iv30, fetched_at_utc
+        from {_src('underlying_quotes', cycle_date(cycle_id))}
         where cycle_id = '{cycle_id}' and {_chain_sources(cycle_id)}
     """)
     quoted = (pd.to_datetime(df["fetched_at_utc"], format="ISO8601", utc=True)
@@ -322,7 +328,8 @@ def live_quotes(cycle_id: str) -> pd.DataFrame:
     if not any((ROOT / "underlying_quotes").glob(f"date={cycle_date(cycle_id)}/*.parquet")):
         return pd.DataFrame(columns=cols)
     return _q(f"""
-        select {', '.join(cols)} from {_src('underlying_quotes')}
+        select {', '.join(cols)}
+        from {_src('underlying_quotes', cycle_date(cycle_id))}
         where cycle_id = '{cycle_id}' and source = 'tiingo' and last_price > 0
     """)
 
@@ -474,8 +481,21 @@ def session_bars_1h(symbol: str) -> pd.DataFrame:
     return _regular_hours(bars[bars["symbol"] == symbol])
 
 
-def touched_between(symbol: str, barrier: float, is_up: bool, start, end) -> bool | None:
+def touched_between(symbol: str, barrier: float, is_up: bool, start, end,
+                    extremes=None) -> bool | None:
     """Did a finished regular-hours bar print the barrier in `[start, end)`?
+    None when there is no bar to look at. `extremes`: a cached
+    `extremes_between`, for a caller asking about many barriers of one ticker."""
+    seen = (extremes or extremes_between)(symbol, start, end)
+    if seen is None:
+        return None
+    high, low = seen
+    return bool(high >= barrier) if is_up else bool(low <= barrier)
+
+
+def extremes_between(symbol: str, start, end) -> tuple[float, float] | None:
+    """The highest high and lowest low of the finished regular-hours bars in
+    `[start, end)`.
 
     Three bar series are read and any print counts: the 5-minute bars (from
     2026-06-22), the 1-hour bars (from 2023-10-19) and the daily bars (five
@@ -519,9 +539,7 @@ def touched_between(symbol: str, barrier: float, is_up: bool, start, end) -> boo
     if not pieces:
         return None
     window = pd.concat(pieces, ignore_index=True)
-    if is_up:
-        return bool((window["high"] >= barrier).any())
-    return bool((window["low"] <= barrier).any())
+    return float(window["high"].max()), float(window["low"].min())
 
 
 @functools.lru_cache(maxsize=1)

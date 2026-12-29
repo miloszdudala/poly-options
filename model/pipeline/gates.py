@@ -23,6 +23,8 @@ tradeable market is re-priced with the options at their bid and at their ask
 """
 from __future__ import annotations
 
+import functools
+
 import numpy as np
 import pandas as pd
 
@@ -37,6 +39,7 @@ def touch_pending(m: pd.DataFrame, cycle: Cycle, p: dict) -> pd.Series:
         m.loc[pending, "fair"] = 1.0
         return pending
     pending = []
+    extremes = functools.lru_cache(None)(store.extremes_between)     # a ticker's markets share them
     for row, live in zip(m.itertuples(), alive(m)):
         if not live:
             pending.append(False)
@@ -49,7 +52,7 @@ def touch_pending(m: pd.DataFrame, cycle: Cycle, p: dict) -> pd.Series:
             start = store.watch_start_for(row.market_id, row.deadline, row.period)
             if pd.notna(start):
                 already = bool(store.touched_between(row.ticker, row.level, up, start,
-                                                     row.fetched_at_utc))
+                                                     row.fetched_at_utc, extremes))
             # The live day high/low covers the session up to the book, which
             # finished bars miss; usable only if the market watched from the open.
             extreme = getattr(row, "day_high" if up else "day_low", float("nan"))
