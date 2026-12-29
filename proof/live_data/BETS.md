@@ -84,3 +84,4 @@
 | 2026-12-16 18:53:51 | 2026-12-16 18:45:42 | 2026-12-18 21:00:00 | 7843095 | Will South Korea ETF (EWY) hit (LOW) $117 Week of December 14 2026? | NO | 1.00 | 0.550 | 0.56 | 60.7% | 0.04 | e04e27a |
 | 2026-12-28 17:22:33 | 2026-12-28 17:15:18 | 2026-12-31 21:00:00 | 8044460 | Will South Korea ETF (EWY) hit (LOW) $123 Week of December 28 2026? | YES | 1.00 | 0.770 | 0.78 | 81.0% | 0.03 | 547a35c |
 | 2026-12-28 20:08:37 | 2026-12-28 20:00:35 | 2026-12-31 21:00:00 | 8044226 | Will Palantir Technologies Inc. (PLTR) hit (LOW) $201 Week of December 28 2026? | YES | 1.00 | 0.400 | 0.41 | 44.8% | 0.04 | ee41f54 |
+| 2026-12-29 15:36:04 | 2026-12-29 15:35:50 | 2026-12-31 21:00:00 | 8044212 | Will Palantir Technologies Inc. (PLTR) hit (HIGH) $216 Week of December 28 2026? | NO | 1.00 | 0.710 | 0.72 | 74.2% | 0.02 | a4cedef |
