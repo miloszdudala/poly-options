@@ -192,7 +192,7 @@ def market_book_times(cycle_id: str) -> pd.DataFrame:
                max(fetched_at_utc) fetched_at_utc
         from {_src('poly_books', cycle_date(cycle_id))}
         where cycle_id = '{cycle_id}' and contract_type in ('hit_up', 'hit_down')
-        group by 1, 2, 3, 4, 5, 6
+        group by 1, 2, 3, 4, 5, 6 order by market_id
     """)
     for col in ("book_timestamp_utc", "fetched_at_utc", "end_date"):
         df[col] = pd.to_datetime(df[col], format="ISO8601", utc=True, errors="coerce")

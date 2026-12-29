@@ -26,7 +26,7 @@ sys.path.append(str(HERE.parent / "data" / "src"))   # see store.py
 import store  # noqa: E402
 import pipeline  # noqa: E402,F401  (registers the step variants)
 import replay  # noqa: E402
-from pipeline import config as configs  # noqa: E402
+from pipeline import cache, config as configs  # noqa: E402
 from reporting import results  # noqa: E402
 
 ROUTINE = ["mvp", "control"]
@@ -43,7 +43,10 @@ def run_configs(names: list[str], dates: list[str], overrides: list[str] | None 
                 echo=None) -> list[tuple[replay.Result, dict]]:
     out = []
     for name in names:
-        result = replay.run(configs.load(name, overrides), dates, use_cache=use_cache)
+        config = configs.load(name, overrides)
+        if use_cache:
+            cache.fill(dates, config)
+        result = replay.run(config, dates, use_cache=use_cache)
         m = results.summary(result)
         if save:
             results.write_run(result, tag, m)

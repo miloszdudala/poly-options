@@ -62,6 +62,43 @@ def test_the_cache_is_read_back_and_keyed_by_the_settings(synthetic_store):
     assert cache.key(configs.load("mvp", ["bar.min_ev=0.10"])) == cache.key(config)
 
 
+def test_days_priced_side_by_side_are_the_days_priced_in_turn(synthetic_store, tmp_path,
+                                                             monkeypatch):
+    config = configs.load("mvp")
+    cycles = [c for date in DATES for c in store.session_cycles(date)]
+    cache.fill(DATES, config, workers=2, at_least=1)
+    beside = {p.stem: p for p in cache.ROOT.rglob("*.parquet")}
+    assert sorted(beside) == cycles and len(cycles) > len(DATES)
+    monkeypatch.setattr(cache, "ROOT", tmp_path / "in turn")
+    lab.priced_window(config, DATES)
+    for path in cache.ROOT.rglob("*.parquet"):
+        pd.testing.assert_frame_equal(pd.read_parquet(path), pd.read_parquet(beside[path.stem]),
+                                      check_exact=True)
+
+
+def test_a_few_missing_cycles_start_no_processes(synthetic_store, monkeypatch):
+    config = configs.load("mvp")
+    monkeypatch.setattr(cache, "ProcessPoolExecutor", lambda *a: pytest.fail("started"))
+    cache.fill(DATES[:1], config)
+    lab.priced_window(config, DATES)
+    cache.fill(DATES, config, at_least=1)                      # everything is there already
+
+
+def test_a_run_stopped_half_way_leaves_no_broken_price(synthetic_store, monkeypatch):
+    config = configs.load("mvp")
+    cycle = Cycle(store.session_cycles("2026-09-15")[0], ("hit_up", "hit_down"))
+
+    def stopped(self, path, **kwargs):
+        path.write_bytes(b"PAR1 half a file")
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as broken:
+        broken.setattr(pd.DataFrame, "to_parquet", stopped)
+        with pytest.raises(KeyboardInterrupt):
+            cache.priced(cycle, config)
+    assert len(cache.priced(cycle, config)) == 8               # priced again, not read
+
+
 def test_a_config_extends_the_mvp_and_changes_only_what_it_lists():
     mvp, monthly, chain = (configs.load(n) for n in ("mvp", "hit_monthly", "close_above_weekly"))
     assert monthly["markets"] == {**mvp["markets"], "period": "monthly"}

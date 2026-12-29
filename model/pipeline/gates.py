@@ -82,16 +82,17 @@ def deep_otm(m, cycle, p) -> pd.Series:
 
 
 def earnings_gap(m, cycle, p) -> pd.Series:
+    between = functools.lru_cache(None)(store.earnings_between)      # a ticker's markets share them
     return pd.Series([bool(pd.notna(close) and close > deadline
-                           and store.earnings_between(t, deadline, close, as_of=fetched))
+                           and between(t, deadline, close, as_of=fetched))
                       for t, deadline, close, fetched in
                       zip(m["ticker"], m["deadline"], m["expiry_close"], m["fetched_at_utc"])],
                      index=m.index)
 
 
 def earnings_inside(m, cycle, p) -> pd.Series:
-    return pd.Series([bool(store.earnings_between(t, pd.Timestamp(fetched), deadline,
-                                                  as_of=fetched))
+    between = functools.lru_cache(None)(store.earnings_between)
+    return pd.Series([bool(between(t, pd.Timestamp(fetched), deadline, as_of=fetched))
                       for t, deadline, fetched in
                       zip(m["ticker"], m["deadline"], m["fetched_at_utc"])], index=m.index)
 

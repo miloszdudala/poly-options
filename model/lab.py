@@ -183,6 +183,8 @@ def main(argv=None) -> int:
                             "T_years", "fair", "gate") if c in frame]
         print(frame[cols].to_string(index=False))
         return 0
+    for _, config in _variants(args.config, args.vary, args.overrides):
+        cache.fill(dates, config)
     table = (score if args.command == "score" else sweep)(args.config, args.vary,
                                                           args.overrides, dates)
     print(table.to_string(index=False) if len(table) else "nothing to show")

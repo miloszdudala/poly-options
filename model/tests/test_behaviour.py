@@ -26,7 +26,7 @@ import pytest
 
 import lab
 import store
-from pipeline import config as configs
+from pipeline import cache, config as configs
 from pipeline.offers import Bar
 from reporting import ledger_schema
 
@@ -79,6 +79,7 @@ def dates():
 def fair(dates):
     """Every priced market-cycle of the MVP config (cached), with the old
     flag columns derived from the gate that stopped each market."""
+    cache.fill(dates, configs.load("mvp"))
     frame = lab.priced_window(configs.load("mvp"), dates)
     if frame.empty:
         pytest.skip("nothing priced")
