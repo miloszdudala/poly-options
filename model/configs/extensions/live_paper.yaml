@@ -16,16 +16,10 @@
 # only at costs of 37.5c-90c, where it asked for up to 7c of EV.
 # Plus, from 2026-12-29: EV >= 2c instead of 3c, for more bets a week, so one
 # bet decides less. Above a 90c ask it stays 3c, and the worst-quote filter 1.5c.
-# Plus, from 2026-12-29: no bets while Polymarket has trading paused
-# (venue_paused): then even the freshest tenth of all hit books is minutes old.
-# In every other session cycle since 6 November that tenth was at most 161 s
-# old; in four of the pause of 15 December it was 325 s or more. The first
-# minutes of a pause still pass: its books are not old yet.
 extends: mvp
 vol: {before_minutes: 15}
 gates:
-  drop: [venue_paused, opening, touch_pending, deadline_day, no_fair, vol_jump, deep_otm, earnings_gap, earnings_inside, quote_ahead_of_book]
+  drop: [opening, touch_pending, deadline_day, no_fair, vol_jump, deep_otm, earnings_gap, earnings_inside, quote_ahead_of_book]
   max_rel_vol_change: 0.041
-  paused_s: 300
   quote_ends: true
 bar: {min_ev: 0.02, min_roi: 0, min_ev_worst: 0.015}

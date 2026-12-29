@@ -161,21 +161,6 @@ def test_the_opening_gate_rules_out_books_read_before_ten():
     assert list(gates.opening(m, None, {"opening_minutes": 30})) == [True, False, False]
 
 
-def test_no_bets_while_the_venue_has_trading_paused():
-    from types import SimpleNamespace
-
-    from pipeline import gates
-    quiet = pd.DataFrame({"book_age_s": [900.0]})       # the only market bet on: says nothing
-
-    def paused(freshest):
-        books = pd.DataFrame({"book_age_s": [freshest] * 3 + [4000.0] * 17})
-        cycle = SimpleNamespace(id="c", memo=lambda key, compute: books)
-        return gates.venue_paused(quiet, cycle, {"paused_s": 300}).tolist()
-    assert paused(2.0) == [False]
-    assert paused(325.0) == [True]                      # 15 December, 10:30 ET
-    assert "venue_paused" in configs.load("live_paper")["gates"]["drop"]
-
-
 def test_deadline_day_gate_covers_the_deadline_s_own_session_only():
     from pipeline import gates
     m = pd.DataFrame({"T_sessions": [0.2, 1.0, 1.01, 4.5]})

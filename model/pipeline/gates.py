@@ -12,7 +12,6 @@ rules out the markets it catches (`gate` = its reason). Available gates:
 | `earnings_inside` | an earnings date between the book and the deadline: until the report, the expiry's vol carries one jump that the touch formula spreads over every session, overstating touches of nearby barriers; after it, the market trades again | decided 2026-11-16 (the reporting stock only) |
 | `quote_ahead_of_book` | chain prints newer than the book (`quote_age_s < 0`) | review 2026-09-16 |
 | `stale_book` | books untouched for longer than `inputs.stale_book_s` | available, not used |
-| `venue_paused` | the whole cycle, when even the freshest tenth of its books have not changed for `paused_s`: trading is halted and no offer can be taken | decided 2026-12-29 for the live paper book after 26 bets were recorded, and removed, during the maintenance of 2026-12-15 |
 | `vol_jump` | barrier vol (`vol_cal`) moved more than `max_rel_vol_change` (relative) from the chain `vol.before_minutes` earlier, or there is no earlier vol. The chain is ~15 min delayed, so the last observed move stands in for the unseen one; the touch probability moves at most 0.48 x the relative vol change, so 0.041 caps it at ~2pp | decided 2026-11-23 for the live paper book only (`live_paper`) |
 | `deadline_day` | books read during the deadline's own session (`T_sessions <= 1`). There the simulation carries only `f` of the variance the options quote (see `prob.variance`), so it understates touches | temporary, 2026-11-27, live paper book only (`live_paper`), until the cause is fixed |
 | `opening` | books read in the first `opening_minutes` (30) after the 9:30 ET open | decided 2026-11-16: option vols jump ~3x more per 15 min then, and replayed bets placed then lost (-2% vs +6% later) |
@@ -106,13 +105,6 @@ def stale_book(m, cycle, p) -> pd.Series:
     return m["stale_book"].fillna(False).astype(bool)
 
 
-def venue_paused(m, cycle, p) -> pd.Series:
-    """Judged on all the cycle's hit books, not only the markets bet on: late in
-    a week one of those may be the only one left, and merely quiet."""
-    every = cycle.memo("hit_markets", lambda: store.market_book_times(cycle.id))
-    return pd.Series(bool(every["book_age_s"].quantile(0.1) > p["paused_s"]), index=m.index)
-
-
 def vol_jump(m, cycle, p) -> pd.Series:
     change = (m["vol_cal"] / m["vol_before"] - 1).abs()
     return ~(change <= p["max_rel_vol_change"])
@@ -132,7 +124,6 @@ GATES = {"touch_pending": touch_pending, "no_fair": no_fair, "deep_otm": deep_ot
          "earnings_gap": earnings_gap, "earnings_inside": earnings_inside,
          "quote_ahead_of_book": quote_ahead_of_book,
          "stale_book": stale_book, "opening": opening, "vol_jump": vol_jump,
-         "venue_paused": venue_paused,
          "deadline_day": deadline_day}
 
 
