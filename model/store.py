@@ -210,6 +210,7 @@ CHAIN_SOURCES = "source in ('cboe', 'nasdaq')"
 # Nasdaq publishes no quote or trade time. Its chain is taken to be this old
 # when fetched: the "at least 15 minutes" it states. An assumption (2026-11-27).
 NASDAQ_DELAY = pd.Timedelta(minutes=15)
+BAR = pd.Timedelta(minutes=5)
 
 
 @functools.lru_cache(maxsize=512)
@@ -299,8 +300,8 @@ def cboe_spot(cycle_id: str) -> pd.DataFrame:
 
     Cboe's underlying quote is as old as its options. Nasdaq's is live while its
     options are `NASDAQ_DELAY` old (2026-12-02: changes correlate 0.55-0.65 with
-    Tiingo at no lag, ~0 at 15 min), so its rows take the 5-minute bar open at
-    the fetch minus that delay; the live price only if there is no bar.
+    Tiingo at no lag, ~0 at 15 min), so its rows take the 5-minute bars' price
+    at the fetch minus that delay; the live price only if there is no bar.
     yfinance's stock price is treated the same way, at its chain's quote time.
     """
     df = _q(f"""
@@ -316,7 +317,7 @@ def cboe_spot(cycle_id: str) -> pd.DataFrame:
                                                      utc=True))
     known = quoted.notna()
     if known.any():
-        then = spot_at(quoted[known], df.loc[known, "symbol"])
+        then = price_inside_bar(quoted[known], df.loc[known, "symbol"], cycle_start(cycle_id))
         df.loc[known, "last_price"] = then.fillna(df.loc[known, "last_price"])
     return df[["symbol", "last_price", "iv30"]]
 
@@ -434,6 +435,25 @@ def spot_at(times: pd.Series, symbols: pd.Series) -> pd.Series:
     merged = pd.merge_asof(left, right, on="t", by="symbol", direction="backward",
                            tolerance=pd.Timedelta(minutes=30))
     return pd.Series(merged.sort_values("index")["spot"].values, index=times.index)
+
+
+def price_inside_bar(times: pd.Series, symbols: pd.Series, known_by) -> pd.Series:
+    """The price at each (symbol, time), between the open and the close of its
+    5-minute bar in proportion to the time; the open of a bar not yet closed at
+    `known_by`. For the moment of an option quote, 15 minutes past: `spot_at`
+    would be 2.5 minutes too old on average, and 0.1% of the stock price is
+    about 1.6% of the implied vol at the barrier."""
+    left = (pd.DataFrame({"symbol": symbols.values,
+                          "t": pd.to_datetime(pd.Series(times.values), utc=True)})
+            .reset_index().sort_values("t"))
+    right = (bars_5m()[["symbol", "bar_time", "open", "close"]]
+             .assign(t=lambda b: b["bar_time"]).sort_values("t"))
+    merged = pd.merge_asof(left, right, on="t", by="symbol", direction="backward",
+                           tolerance=pd.Timedelta(minutes=30)).sort_values("index")
+    gone = ((merged["t"] - merged["bar_time"]) / BAR).clip(0, 1)
+    gone = gone.where(merged["bar_time"] + BAR <= pd.Timestamp(known_by), 0.0)
+    price = merged["open"] + gone * (merged["close"] - merged["open"])
+    return pd.Series(price.values, index=times.index)
 
 
 @functools.lru_cache(maxsize=64)

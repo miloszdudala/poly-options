@@ -1,5 +1,6 @@
 """Which option rows a cycle is priced from."""
 import pandas as pd
+import pytest
 
 import store
 
@@ -53,3 +54,18 @@ def test_a_question_about_one_cycle_opens_only_its_own_days_files(tmp_path):
         assert store.option_chain(elsewhere).empty       # no files for that day: no rows, no error
     finally:
         store.use(before)
+
+
+def test_the_chains_stock_price_is_the_one_at_its_own_time(monkeypatch):
+    """Between the open and the close of the bar the options were quoted in,
+    but never a close that had not happened yet."""
+    bars = pd.DataFrame({"symbol": "NVDA", "open": [100.0, 101.0], "close": [101.0, 103.0],
+                         "bar_time": pd.to_datetime(["2026-12-28T15:30Z", "2026-12-28T15:35Z"])})
+    monkeypatch.setattr(store, "bars_5m", lambda: bars)
+    times = pd.Series(pd.to_datetime(["2026-12-28T15:36:30Z", "2026-12-28T15:32:30Z",
+                                      "2026-12-28T15:30:00Z", "2026-12-28T18:00:00Z"]))
+    symbols = pd.Series(["NVDA"] * 4)
+    after = store.price_inside_bar(times, symbols, "2026-12-28T15:50Z")
+    assert after.tolist()[:3] == pytest.approx([101.6, 100.5, 100.0]) and pd.isna(after[3])
+    during = store.price_inside_bar(times, symbols, "2026-12-28T15:39Z")
+    assert during.tolist()[:3] == pytest.approx([101.0, 100.5, 100.0])
