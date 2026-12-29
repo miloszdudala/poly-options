@@ -56,6 +56,15 @@ KNOWN_THIN_DATES = {
     # Collector outage: 15,819 failed requests, 6 runs not ok, gaps up to
     # 34 min (collector table, 2026-11-18): 13 priced cycles.
     "2026-11-12",
+    # Requests failed by the ten thousand; 10 of 19, 10 of 23 and 8 of 14
+    # snapshots hit their deadline before the option chains (runs table).
+    "2026-11-24",
+    "2026-11-25",
+    "2026-12-04",
+    # Nasdaq stopped answering at 15:10Z: 24 snapshots without a full chain.
+    "2026-12-17",
+    # Half day, and the lid was closed from 15:36Z (power log).
+    "2026-12-24",
 }
 
 YES, NO = 0, 1
