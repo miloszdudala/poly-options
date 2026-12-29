@@ -99,6 +99,22 @@ def test_a_run_stopped_half_way_leaves_no_broken_price(synthetic_store, monkeypa
     assert len(cache.priced(cycle, config)) == 8               # priced again, not read
 
 
+def test_two_runs_can_keep_the_same_price_at_the_same_moment(tmp_path, monkeypatch):
+    """The second one starts and finishes while the first is still writing."""
+    config, cycle_id = configs.load("mvp"), "20260915T140000Z-abcdef"
+    frame, write, pid = pd.DataFrame({"fair": [0.5]}), pd.DataFrame.to_parquet, [1]
+    monkeypatch.setattr(cache.os, "getpid", lambda: pid[0])
+
+    def overtaken(self, path, **kwargs):
+        write(self, path, **kwargs)
+        if pid == [1]:
+            pid[0] = 2
+            cache._keep(frame, tmp_path, cycle_id, config)
+    monkeypatch.setattr(pd.DataFrame, "to_parquet", overtaken)
+    cache._keep(frame, tmp_path, cycle_id, config)
+    assert [p.name for p in (tmp_path / "2026-09-15").iterdir()] == [f"{cycle_id}.parquet"]
+
+
 def test_a_config_extends_the_mvp_and_changes_only_what_it_lists():
     mvp, monthly, chain = (configs.load(n) for n in ("mvp", "hit_monthly", "close_above_weekly"))
     assert monthly["markets"] == {**mvp["markets"], "period": "monthly"}

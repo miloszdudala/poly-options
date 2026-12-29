@@ -50,7 +50,8 @@ def _keep(frame: pd.DataFrame, folder: Path, cycle_id: str, config: dict) -> Non
     if not settings.exists():
         settings.write_text(yaml.safe_dump({s: config[s] for s in ("venue",) + PRICING_STEPS}
                                            | {"store": str(store.ROOT)}, sort_keys=False))
-    part = path.with_suffix(".part")         # a run stopped half way leaves no broken price
+    # A run stopped half way leaves no broken price, and two runs at once share no file.
+    part = path.with_suffix(f".{os.getpid()}.part")
     frame.to_parquet(part, index=False)
     part.replace(path)
 
