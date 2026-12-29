@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 import config
-from util import UTC, should_run_snapshot
+from util import UTC, should_run_daily, should_run_snapshot
 
 ET = ZoneInfo("America/New_York")
 
@@ -64,6 +64,37 @@ def test_offhours_flag_restores_hourly_sampling(monkeypatch):
     evening = dt.datetime(2026, 9, 16, 20, 0, tzinfo=ET)
     assert should_run_snapshot(evening.astimezone(UTC))[0] is True
     assert should_run_snapshot(evening.replace(minute=30).astimezone(UTC))[0] is False
+
+
+def _et(day, hour, minute, month=9):
+    return dt.datetime(2026, month, day, hour, minute, tzinfo=ET)
+
+
+FRIDAY, MONDAY = _et(18, 17, 30), _et(21, 17, 30)
+
+
+@pytest.mark.parametrize("now,last,expected", [
+    (MONDAY, FRIDAY, True),
+    (MONDAY - dt.timedelta(minutes=1), FRIDAY, False),        # Monday's close is not in yet
+    (MONDAY + dt.timedelta(hours=1), MONDAY, False),          # done: the next hourly tick
+    (_et(19, 12, 30), FRIDAY, False),                         # the weekend has nothing new
+    (_et(19, 0, 30), _et(17, 17, 30), True),                  # Friday missed, caught up at night
+    (_et(21, 9, 30), _et(17, 17, 30), False),                 # missed, but the session is open
+    (_et(21, 16, 30), _et(17, 17, 30), True),                 # ... so after its close
+    (_et(25, 18, 30, month=12), _et(24, 17, 30, month=12), False),            # Christmas
+    (_et(27, 14, 30, month=11), _et(25, 17, 30, month=11), False),            # half day, 17:30 still
+    (MONDAY, None, True),
+])
+def test_the_daily_job_runs_once_a_session_after_the_close(now, last, expected):
+    for zone in ("Asia/Singapore", "Europe/Warsaw"):          # wherever the laptop is
+        assert should_run_daily(last, now.astimezone(ZoneInfo(zone)))[0] is expected
+
+
+def test_the_daily_job_is_not_tied_to_an_hour_of_local_time():
+    """launchd keeps the zone the machine booted in, so a local hour moves with travel."""
+    folder = Path(__file__).resolve().parents[2] / "scheduling"
+    settings = plistlib.loads((folder / "com.polyoptions.daily.plist").read_bytes())
+    assert set(settings["StartCalendarInterval"]) == {"Minute"}
 
 
 @pytest.mark.parametrize("job", ["snapshot", "recordbets"])

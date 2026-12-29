@@ -17,8 +17,8 @@ from pathlib import Path
 from config import ensure_dirs, markets_cfg, underlyings
 from storage import read_meta, write_failures, write_meta, write_run_summary
 from util import (
-    Http, get_logger, is_regular_hours, is_trading_day, new_cycle_id, now_utc,
-    parse_iso, should_run_kalshi, should_run_snapshot, steady_seconds, utc_iso,
+    Http, get_logger, is_regular_hours, new_cycle_id, now_utc, parse_iso,
+    should_run_daily, should_run_kalshi, should_run_snapshot, steady_seconds, utc_iso,
 )
 
 log = get_logger("jobs")
@@ -291,7 +291,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="poly-options collector")
     parser.add_argument("job", choices=sorted(JOBS))
     parser.add_argument("--force", action="store_true",
-                        help="run even on a non-trading day")
+                        help="run outside the job's cadence")
     args = parser.parse_args(argv)
 
     ensure_dirs()
@@ -300,10 +300,11 @@ def main(argv: list[str] | None = None) -> int:
         deadline = markets_cfg()["schedule"].get("snapshot_deadline_seconds") or None
     run = Run(args.job, deadline_seconds=deadline)
 
-    if args.job == "daily" and not is_trading_day() and not args.force:
-        run.note("not a US trading day: skipping")
-        run.finish("skipped")
-        return 0
+    if args.job == "daily" and not args.force:
+        ok, why = should_run_daily(parse_iso((read_meta("last_daily") or {}).get("at_utc")))
+        if not ok:
+            log.info("cadence guard: %s", why)
+            return 0
 
     if args.job == "snapshot" and not args.force:
         ok, why = should_run_snapshot()
@@ -323,10 +324,13 @@ def main(argv: list[str] | None = None) -> int:
         JOBS[args.job](run)
     except Exception:
         log.error("job %s crashed:\n%s", args.job, traceback.format_exc())
-        run.finish("error")
-        return 1
+        run.status = "error"
     run.finish()
-    return 0
+    if args.job == "daily":
+        # After a crash too: one try a session, not one an hour. A run cut short
+        # (shutdown, Ctrl-C) leaves no stamp, so the next hour's tick repeats it.
+        write_meta("last_daily", {"at_utc": utc_iso(run.started), "cycle_id": run.cycle_id})
+    return int(run.status == "error")
 
 
 if __name__ == "__main__":

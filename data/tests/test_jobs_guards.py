@@ -122,3 +122,36 @@ def test_no_bets_are_recorded_out_of_hours_or_without_books(stub, monkeypatch, i
     stub["levels"] = levels
     jobs.job_snapshot(jobs.Run("snapshot"))
     assert not [step for step in stub["order"] if step.startswith("bets")]
+
+
+@pytest.mark.parametrize("crash,code", [(False, 0), (True, 1)])
+def test_the_daily_job_runs_once_and_then_waits_for_the_next_session(monkeypatch, crash, code):
+    """Fired every hour, it runs once: a second tick finds the stamp of the
+    first, also after a crash. A run cut short leaves none and is repeated."""
+    meta, ran = {}, []
+
+    def daily(run):
+        ran.append(run.cycle_id)
+        if crash:
+            raise RuntimeError("source down")
+
+    monkeypatch.setattr(jobs, "ensure_dirs", lambda: None)
+    monkeypatch.setattr(jobs, "write_run_summary", lambda row: None)
+    monkeypatch.setattr(jobs, "write_failures", lambda *a: None)
+    monkeypatch.setattr(jobs, "read_meta", meta.get)
+    monkeypatch.setattr(jobs, "write_meta", meta.__setitem__)
+    monkeypatch.setitem(jobs.JOBS, "daily", daily)
+    monkeypatch.setattr(jobs, "should_run_daily",
+                        lambda last: (last is None, ""))
+    assert jobs.main(["daily"]) == code
+    assert jobs.main(["daily"]) == 0 and len(ran) == 1
+    assert meta["last_daily"]["cycle_id"] == ran[0]
+    assert jobs.main(["daily", "--force"]) == code and len(ran) == 2
+
+    def killed(run):
+        raise KeyboardInterrupt
+    meta.clear()
+    monkeypatch.setitem(jobs.JOBS, "daily", killed)
+    with pytest.raises(KeyboardInterrupt):
+        jobs.main(["daily"])
+    assert "last_daily" not in meta

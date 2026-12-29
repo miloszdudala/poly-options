@@ -4,9 +4,8 @@
 #   ./scheduling/install.sh            install / refresh
 #   ./scheduling/install.sh --uninstall  remove
 #
-# Nothing here needs hand-editing: the repository path is detected, and the
-# scheduled jobs' wall-clock times are converted from America/New_York into this
-# machine's local timezone. Re-run it after a US DST change to re-convert.
+# Nothing here needs hand-editing: the repository path is detected, and the jobs
+# decide from New York time whether to run, so a DST change or travel needs nothing.
 
 set -euo pipefail
 
@@ -36,22 +35,8 @@ if [[ ! -x "$REPO/.venv/bin/python" ]]; then
     exit 1
 fi
 
-# ET -> local wall clock, via the tz database (never a hard-coded offset).
-# 17:30 ET is the metadata refresh.
-read -r DAILY_HOUR DAILY_MINUTE <<<"$(
-    "$REPO/.venv/bin/python" - <<'PY'
-import datetime as dt
-from zoneinfo import ZoneInfo
-
-et = ZoneInfo("America/New_York")
-today = dt.datetime.now(et).date()
-local = dt.datetime(today.year, today.month, today.day, 17, 30, tzinfo=et).astimezone()
-print(local.hour, local.minute)
-PY
-)"
-
 echo "repo:        $REPO"
-echo "daily job:   17:30 America/New_York  ->  ${DAILY_HOUR}:$(printf '%02d' "$DAILY_MINUTE") local"
+echo "daily job:   every hour (job itself runs once a session, from 17:30 New York)"
 echo "snapshot:    every 5 min (job itself skips off-hour ticks and holidays)"
 
 mkdir -p "$AGENTS" "$REPO/data/logs"
@@ -59,10 +44,7 @@ mkdir -p "$AGENTS" "$REPO/data/logs"
 for label in "${LABELS[@]}"; do
     src="$REPO/scheduling/$label.plist"
     dst="$AGENTS/$label.plist"
-    sed -e "s|__REPO__|$REPO|g" \
-        -e "s|__DAILY_HOUR__|$DAILY_HOUR|g" \
-        -e "s|__DAILY_MINUTE__|$DAILY_MINUTE|g" \
-        "$src" > "$dst"
+    sed "s|__REPO__|$REPO|g" "$src" > "$dst"
     plutil -lint "$dst" >/dev/null
 
     launchctl bootout "gui/$UID/$label" 2>/dev/null || true

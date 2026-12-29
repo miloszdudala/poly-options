@@ -193,6 +193,30 @@ def should_run_snapshot(when: dt.datetime | None = None) -> tuple[bool, str]:
     return False, "off-hours, not the hourly tick"
 
 
+DAILY_FROM = dt.time(17, 30)           # New York
+
+
+def should_run_daily(last_run: dt.datetime | None,
+                     when: dt.datetime | None = None) -> tuple[bool, str]:
+    """Cadence guard for the daily job: once per NYSE session, from 17:30 New
+    York on, and never while a session is open.
+
+    launchd fires every hour and this decides. An hour written in local time
+    does not survive travel: launchd keeps the time zone the machine booted in,
+    so 17:30 New York converted to the new zone fires hours off (2026-12-29,
+    after a move from UTC+8 to Warsaw: it would have run at 10:30 New York).
+    """
+    when = (when or now_utc()).astimezone(market_tz())
+    if is_regular_hours(when):
+        return False, "the session is open"
+    day = when.date() if when.time() >= DAILY_FROM else when.date() - dt.timedelta(days=1)
+    while not is_trading_day(day):
+        day -= dt.timedelta(days=1)
+    if last_run is not None and last_run >= dt.datetime.combine(day, DAILY_FROM, market_tz()):
+        return False, f"the session of {day} is done"
+    return True, f"the session of {day}"
+
+
 def should_run_kalshi(when: dt.datetime | None = None,
                       last_run: dt.datetime | None = None) -> tuple[bool, str]:
     """Cadence guard for Kalshi.

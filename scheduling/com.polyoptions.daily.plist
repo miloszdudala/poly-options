@@ -6,10 +6,8 @@
     <string>com.polyoptions.daily</string>
 
     <!-- Metadata refresh, rates, dividends, earnings, bars, price history.
-         17:30 America/New_York, after the US close. launchd calendar entries use
-         LOCAL wall-clock time, so the hour below is written in this machine's own
-         timezone by the install script, which converts from 17:30 ET for today's
-         DST state and re-converts whenever you re-run it. -->
+         Fires every hour; the job itself runs once per session, from 17:30
+         America/New_York on (util.should_run_daily). -->
     <key>ProgramArguments</key>
     <array>
         <string>__REPO__/.venv/bin/python</string>
@@ -19,10 +17,8 @@
 
     <key>StartCalendarInterval</key>
     <dict>
-        <key>Hour</key>
-        <integer>__DAILY_HOUR__</integer>
         <key>Minute</key>
-        <integer>__DAILY_MINUTE__</integer>
+        <integer>30</integer>
     </dict>
 
     <key>WorkingDirectory</key>

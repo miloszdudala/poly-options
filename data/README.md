@@ -44,10 +44,9 @@ non-trading days). Add `--force` to run anyway.
 ./scheduling/install.sh --uninstall  # remove
 ```
 
-The script detects the repository path and converts the daily job's 17:30
-`America/New_York` slot into this machine's local wall-clock time, because
-launchd calendar entries are local. **Re-run it after a US DST change**
-(1 November 2026) so the daily job stays after the US close.
+The script detects the repository path. launchd fires both collector jobs around
+the clock and each decides from New York time whether to run, so a US DST change
+or a new time zone needs nothing.
 
 Cadence:
 
@@ -111,9 +110,6 @@ only itself.
 | report job | 05:00 |
 | **awake window** | **20:30 → 05:00** |
 | after the US falls back, 1 Nov 2026 | 21:30 → 06:00 |
-
-Re-run `./scheduling/install.sh` after changing timezone as well as after a US
-DST change: the plists hold local wall-clock times.
 
 The first tick of each session used to start with a full discovery walk. At
 the US open Gamma serves it at ~5 s a page (~0.4 s at 04:30 local), so on
