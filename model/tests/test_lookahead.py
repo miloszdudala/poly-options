@@ -234,7 +234,7 @@ def test_earnings_intervals_are_half_open_and_as_of_falls_back_to_the_first_fetc
     table = pd.DataFrame({
         "symbol": ["MU", "MU"],
         "when": pd.to_datetime(["2026-09-30T20:00:00Z", "2026-12-16T21:00:00Z"], utc=True),
-        "first_seen": pd.to_datetime(["2026-09-16T21:44:00Z", "2026-10-05T21:44:00Z"], utc=True),
+        "fetched_at": pd.to_datetime(["2026-09-16T21:44:00Z", "2026-10-05T21:44:00Z"], utc=True),
     })
     monkeypatch.setattr(store, "upcoming_earnings", lambda: table)
     deadline = pd.Timestamp("2026-09-30T20:00:00Z")
@@ -290,3 +290,20 @@ def test_daily_bars_keep_the_newest_non_empty_version(tmp_path, monkeypatch):
     bars = store.daily_bars.__wrapped__("META") if hasattr(store.daily_bars, "__wrapped__") \
         else store.daily_bars("META")
     assert bars["close"].tolist() == [736.599976]
+
+
+def test_a_report_that_was_moved_stops_blocking_on_its_old_date(monkeypatch):
+    """MU's 23 December became the 17th on 19 November; after the report the
+    old date still kept its markets out until the 23rd."""
+    fetches = [("2026-11-18T22:44:00Z", "2026-12-23T21:00:00Z"),
+               ("2026-11-19T22:40:00Z", "2026-12-17T21:00:00Z"),
+               ("2026-12-19T10:29:00Z", "2027-03-24T20:00:00Z")]
+    monkeypatch.setattr(store, "upcoming_earnings", lambda: pd.DataFrame({
+        "symbol": "MU", "fetched_at": pd.to_datetime([f for f, _ in fetches], utc=True),
+        "when": pd.to_datetime([w for _, w in fetches], utc=True)}))
+    week = pd.Timestamp("2026-12-24T18:00:00Z")
+    at = lambda now, end=week: store.earnings_between("MU", pd.Timestamp(now), end, as_of=now)
+    assert at("2026-12-16T15:00:00Z", pd.Timestamp("2026-12-18T21:00:00Z")) is True
+    assert at("2026-12-18T15:00:00Z") is False           # reported; the 23rd was given up
+    assert at("2026-12-23T15:00:00Z") is False
+    assert at("2026-11-18T23:00:00Z") is True            # as it was known that day

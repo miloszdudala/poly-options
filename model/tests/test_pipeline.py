@@ -186,7 +186,7 @@ def test_the_earnings_gate_holds_until_the_report_and_lets_go_after(monkeypatch)
     from pipeline import gates
     when = pd.Timestamp("2026-11-17T21:00:00Z")                         # Tuesday, after the close
     monkeypatch.setattr(store, "upcoming_earnings", lambda: pd.DataFrame({
-        "symbol": ["NVDA"], "when": [when], "first_seen": [pd.Timestamp("2026-09-16", tz="UTC")]}))
+        "symbol": ["NVDA"], "when": [when], "fetched_at": [pd.Timestamp("2026-09-16", tz="UTC")]}))
     deadline = pd.Timestamp("2026-11-20T21:00:00Z")
     m = pd.DataFrame({"ticker": ["NVDA", "NVDA", "AMD"], "deadline": deadline,
                       "fetched_at_utc": ["2026-11-17T18:00:00Z", "2026-11-18T15:00:00Z",

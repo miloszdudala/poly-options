@@ -593,23 +593,21 @@ def risk_free_rate(when: dt.datetime | str) -> float:
 
 @functools.lru_cache(maxsize=1)
 def upcoming_earnings() -> pd.DataFrame:
-    """Every upcoming earnings date ever fetched, with when it was first seen.
+    """Every upcoming earnings date ever fetched, with when it was fetched.
 
-    The stamp is the bell: all 17 rows in the store (2026-09-18) carry
-    `20:00Z`, i.e. 16:00 ET on the day, whether the company reports before the
-    open or after the close. So a date compared against a session close must
-    use half-open intervals - a report stamped at the deadline's own close is
-    *after* the last candle the barrier could print on.
+    The stamp is the bell, 16:00 ET on the day, whether the company reports
+    before the open or after the close. So a date compared against a session
+    close must use half-open intervals - a report stamped at the deadline's own
+    close is *after* the last candle the barrier could print on.
     """
     df = _q(f"""
-        select symbol, earnings_date_utc, min(fetched_at_utc) first_seen_utc
+        select distinct symbol, earnings_date_utc, fetched_at_utc
         from {_src('earnings')}
         where kind = 'upcoming' and earnings_date_utc is not null
-        group by 1, 2
     """)
     df["when"] = pd.to_datetime(df["earnings_date_utc"], format="ISO8601", utc=True,
                                 errors="coerce")
-    df["first_seen"] = pd.to_datetime(df["first_seen_utc"], format="ISO8601", utc=True,
+    df["fetched_at"] = pd.to_datetime(df["fetched_at_utc"], format="ISO8601", utc=True,
                                       errors="coerce")
     return df.dropna(subset=["when"]).sort_values("when").reset_index(drop=True)
 
@@ -619,23 +617,22 @@ def earnings_between(symbol: str, start, end, as_of=None) -> bool:
 
     Half-open on purpose: see `upcoming_earnings` for the stamp convention.
 
-    `as_of` (P6 finding 8): only dates the collector had seen by then count,
-    so a replay cannot learn a date from a later fetch. The first fetch in the
-    store is 2026-09-16T21:44Z, after every cycle of that day, so with a strict
-    filter the flag would be uniformly False on the one day there is; the
-    fallback is the *earliest* fetch. That is a documented approximation, not
-    lookahead in any sense that matters: a confirmed earnings date is public
-    weeks ahead, and every date in the store is at least two weeks past its
-    first fetch.
+    `as_of`: only the symbol's newest fetch by then counts. So a replay cannot
+    learn a date from a later fetch, and a report that was moved no longer
+    holds its old date (MU: 23 December became the 17th, and the 23rd went on
+    blocking bets after the report). A cycle before the symbol's first fetch
+    uses that first fetch: an approximation. The source may be late: META's and
+    SPCX's October dates only became right 2 days and 1 day before the report.
     """
     df = upcoming_earnings()
+    df = df[df["symbol"] == symbol]
     if as_of is not None and len(df):
         stamp = pd.Timestamp(as_of)
         stamp = stamp.tz_localize("UTC") if stamp.tz is None else stamp.tz_convert("UTC")
-        seen = df[df["first_seen"] <= stamp]
-        df = seen if len(seen) else df[df["first_seen"] == df["first_seen"].min()]
-    hit = df[(df["symbol"] == symbol) & (df["when"] >= start) & (df["when"] < end)]
-    return bool(len(hit))
+        seen = df[df["fetched_at"] <= stamp]
+        newest = seen["fetched_at"].max() if len(seen) else df["fetched_at"].min()
+        df = df[df["fetched_at"] == newest]
+    return bool(((df["when"] >= start) & (df["when"] < end)).any())
 
 
 def resolutions_upto(when: dt.datetime | str) -> pd.DataFrame:
