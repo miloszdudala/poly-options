@@ -207,3 +207,71 @@ def test_performance_md_starts_on_main_and_only_grows(repo, monkeypatch):
     assert text.startswith(rb.performance.HEADER) and text.count("| 2026-11-06 21:00:00 |") == 1
     assert rb.git(repo, "status", "--porcelain") == ""
     assert rb.git(repo, "log", "--format=%s", "-1") == "1 week(s) of performance"
+
+
+# ----------------------------------------------------------- the second read
+
+
+@pytest.fixture
+def cycle_with_bets(synthetic_store):
+    """A synthetic cycle on which the MVP bets, its config and those bets."""
+    import store
+    from pipeline import config as configs
+    config = configs.load("mvp")
+    for cycle_id in store.session_cycles("2026-09-16"):
+        try:
+            bets, now = rb.decide(cycle_id, config, set())
+        except rb.NotReady:
+            continue
+        if bets:
+            return cycle_id, config, bets, now
+    pytest.fail("no synthetic cycle has a bet")
+
+
+def _second_read(change=0.0, seconds=20, touched=()):
+    def read(cycle, wanted):
+        ids = set(wanted["market_id"]) - set(touched)
+        asks = cycle.asks[cycle.asks["market_id"].astype(str).isin(ids)].copy()
+        asks["price"] += change
+        return asks, ids, cycle.now + pd.Timedelta(seconds=seconds)
+    return read
+
+
+def _bought(bets):
+    return {(b.market_id, b.side, round(b.cost_usd, 9)) for b in bets}
+
+
+def test_unchanged_books_keep_every_bet_at_the_time_of_the_second_read(cycle_with_bets):
+    cycle_id, config, first, now = cycle_with_bets
+    again, when = rb.decide(cycle_id, config, set(), second_read=_second_read())
+    assert _bought(again) == _bought(first)
+    assert when == now + pd.Timedelta(seconds=20) and {b.entry_at for b in again} == {when}
+
+
+def test_a_bet_whose_price_ran_away_or_barrier_was_touched_is_not_recorded(cycle_with_bets):
+    cycle_id, config, first, _ = cycle_with_bets
+    assert rb.decide(cycle_id, config, set(), second_read=_second_read(change=0.5))[0] == []
+    gone = first[0].market_id
+    left, _ = rb.decide(cycle_id, config, set(), second_read=_second_read(touched=[gone]))
+    assert _bought(left) == {b for b in _bought(first) if b[0] != gone}
+
+
+def test_a_second_read_long_after_the_first_records_nothing(cycle_with_bets):
+    cycle_id, config, _, _ = cycle_with_bets
+    with pytest.raises(rb.NotReady):
+        rb.decide(cycle_id, config, set(), second_read=_second_read(seconds=600))
+
+
+@pytest.mark.parametrize("kind, level, live, touched", [
+    ("hit_up", 110.0, (105, 109, 95), False),
+    ("hit_up", 110.0, (110, 110, 95), True),
+    ("hit_up", 110.0, (105, 111, 95), True),        # printed and came back
+    ("hit_up", 107.0, (105, 108, 95), False),       # the day's high was there before the cycle
+    ("hit_down", 90.0, (95, 109, 91), False),
+    ("hit_down", 90.0, (95, 109, 89), True),
+    ("hit_down", 90.0, (89, 109, 89), True),
+])
+def test_a_touch_between_the_reads_is_seen(kind, level, live, touched):
+    from types import SimpleNamespace
+    market = SimpleNamespace(contract_type=kind, level=level, day_high=108.0, day_low=92.0)
+    assert rb.touched_since(market, dict(zip(("last_price", "high", "low"), live))) is touched

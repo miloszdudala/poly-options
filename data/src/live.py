@@ -38,22 +38,28 @@ def api_key() -> str | None:
     return None
 
 
-def collect_live(http, cycle_id: str) -> dict:
+def fetch_live(http, cycle_id: str) -> list[dict]:
+    """One row per ticker; nothing is written."""
     key = api_key()
     if not key:
         log.warning("no TIINGO_API_KEY: live prices skipped")
-        return {"tiingo": 0}
+        return []
     symbols = [u.symbol for u in underlyings() if not u.is_index]
     fetched = utc_iso()
     payload = http.get(URL, venue="tiingo", identifier="batch",
                        params={"tickers": ",".join(symbols)},
                        headers={"Authorization": f"Token {key}"})
-    rows = [{
+    return [{
         "cycle_id": cycle_id, "fetched_at_utc": fetched, "source": "tiingo",
         "symbol": str(q.get("ticker", "")).upper(), "last_price": q.get("tngoLast"),
         "open": q.get("open"), "high": q.get("high"), "low": q.get("low"),
         "prev_close": q.get("prevClose"), "volume": q.get("volume"),
         "source_quote_time_utc": q.get("timestamp"),
     } for q in (payload or []) if isinstance(q, dict) and q.get("tngoLast")]
-    write_table("underlying_quotes", rows)
+
+
+def collect_live(http, cycle_id: str) -> dict:
+    rows = fetch_live(http, cycle_id)
+    if rows:
+        write_table("underlying_quotes", rows)
     return {"tiingo": len(rows)}

@@ -2,11 +2,17 @@
 the worst-quote filter from 2026-12-04) to proof/live_data/BETS.md at the moment they are decided,
 and their results to proof/live_data/SETTLEMENTS.md once Polymarket has resolved them.
 
-    .venv/bin/python model/record_bets.py
+    .venv/bin/python model/record_bets.py --cycle ID   # that cycle's bets, then results
+    .venv/bin/python model/record_bets.py              # results only
 
-Run by launchd every five minutes. Bets: nothing happens unless the collector
-has finished a new session cycle. A cycle with bets adds rows to the end of
-the file on `main`, commits and pushes; a cycle without bets commits nothing.
+Bets: the collector starts it on every session cycle as soon as the books are
+stored (`data/src/jobs.py`). The bets it decides on are checked once more just
+before they are written (`reread`): their own books and the stock prices are
+read again, and a bet is recorded, at the new price, only if it still clears
+the bar and its barrier was not touched meanwhile. A cycle with bets adds rows
+to the end of the file on `main`, commits and pushes; one without commits
+nothing. A cycle that cannot be priced at once is skipped, never recorded late.
+Launchd runs it every five minutes for the results.
 
 Settlements: every bet in BETS.md without a settlement is looked up on
 Polymarket's public API, and its resolution, not our own reading of the stock's
@@ -31,6 +37,8 @@ stores, so simulation results cannot move.
 """
 from __future__ import annotations
 
+import argparse
+import fcntl
 import json
 import os
 import subprocess
@@ -50,12 +58,14 @@ import store  # noqa: E402
 import pipeline  # noqa: E402,F401  (registers the step variants)
 import replay  # noqa: E402
 from config import markets_cfg, underlyings  # noqa: E402
+from live import fetch_live  # noqa: E402
+from poly_books import _levels  # noqa: E402
 from pipeline import config as configs, markets as markets_step  # noqa: E402
 from pipeline.core import Cycle, NotReady, price  # noqa: E402
 from pipeline.inputs import BARS_LAG  # noqa: E402
 from pipeline.offers import Bar, make_offers  # noqa: E402
 from pipeline.sizing import Book  # noqa: E402
-from util import is_resolved  # noqa: E402
+from util import Http, chunked, is_resolved, steady_seconds, utc_iso  # noqa: E402
 
 sys.dont_write_bytecode, _bytecode = True, sys.dont_write_bytecode   # keep proof/ to its files
 sys.path.insert(0, str(REPO / "proof"))
@@ -72,7 +82,7 @@ PERFORMANCE = "proof/live_data/PERFORMANCE.md"
 ARCHIVED = ["archive/2026-11-06_max_size"]
 BOOKS = [(BETS, SETTLEMENTS, PERFORMANCE)] + [
     (f"{d}/BETS.md", f"{d}/SETTLEMENTS.md", f"{d}/PERFORMANCE.md") for d in ARCHIVED]
-LAST_CYCLE = HERE / "store" / "record_last_cycle"      # not in git
+LOCK = HERE / "store" / "record_bets.lock"             # one recorder at a time; not in git
 # A path here sends new bets to that file (same table, outside the repo,
 # nothing committed) instead of proof/, while a changed input is checked;
 # settlements are recorded as before. None records to proof/. Used for the
@@ -82,7 +92,10 @@ VALIDATION: Path | None = (Path.home() / "poly-options-results"
 # Only cycles before this day (UTC) go to VALIDATION; from it on, to proof/.
 # Decided 2026-12-23: no bets in proof/ for the rest of that week.
 VALIDATION_UNTIL = "20261228"
-MAX_BOOK_AGE = pd.Timedelta(minutes=15)                # older cycles are skipped, not recorded late
+# The fair is as old as the cycle's books: a second read later than this is not
+# compared with it (the laptop slept, the network hung) and nothing is recorded.
+MAX_REREAD_AGE = pd.Timedelta(minutes=2)
+REREAD_SECONDS = 15                                    # budget for the second read
 MARKET_ID_COLUMN = 3
 SETTLED_ID_COLUMN = 2
 GAMMA_BATCH = 100
@@ -204,21 +217,77 @@ def tickers_behind(today: pd.DataFrame, symbols: list[str], stamp: pd.Timestamp)
 # ------------------------------------------------------------------ the model
 
 
-def decide(cycle_id: str, config: dict, held: set[str]) -> tuple[list[replay.Position], pd.Timestamp]:
-    """One cycle through the replay's own steps: the new bets, and the cycle's clock."""
+def reread(cycle: Cycle, wanted: pd.DataFrame) -> tuple[pd.DataFrame, set[str], pd.Timestamp]:
+    """The `wanted` markets' books and stock prices, read again now: their asks,
+    the markets whose barrier is still untouched, and the time of the read.
+    A market whose book or price does not come back is simply not in them."""
+    http = Http(deadline=steady_seconds() + REREAD_SECONDS)
+    live = {row["symbol"]: row for row in fetch_live(http, cycle.id)}
+    untouched = {m.market_id for m in wanted.itertuples()
+                 if m.ticker in live and not touched_since(m, live[m.ticker])}
+    books = cycle.books
+    tokens = (books[books["market_id"].astype(str).isin(untouched)]
+              [["token_id", "market_id", "outcome_index"]].drop_duplicates("token_id"))
+    meta = {str(t.token_id): {"market_id": str(t.market_id), "outcome_index": t.outcome_index}
+            for t in tokens.itertuples()}
+    cfg, rows = markets_cfg()["polymarket"], []
+    for batch in chunked(list(meta), cfg["books_batch_size"]):
+        answer = http.post(f"{cfg['clob_base']}/books", venue="polymarket", identifier="reread",
+                           json=[{"token_id": t} for t in batch])
+        for book in answer or []:
+            token = str(book.get("asset_id"))
+            if token in meta:
+                rows += _levels(book, meta[token], cycle.id, utc_iso())
+    asks = pd.DataFrame([r for r in rows if r["side"] == "ask"])
+    return asks, untouched, pd.Timestamp.now(tz="UTC")
+
+
+def touched_since(market, live: dict) -> bool:
+    """Whether the live price is beyond the barrier, or the day's high / low
+    reached it after the cycle read them."""
+    up = market.contract_type == "hit_up"
+    sign = 1 if up else -1
+    level = sign * market.level
+    extreme, before = live["high" if up else "low"], getattr(market, "day_high" if up else "day_low")
+    return bool(sign * live["last_price"] >= level
+                or (extreme is not None and sign * extreme >= level
+                    and not sign * before >= level))
+
+
+def decide(cycle_id: str, config: dict, held: set[str],
+           second_read=None) -> tuple[list[replay.Position], pd.Timestamp]:
+    """One cycle through the replay's own steps: the new bets, and their clock.
+    With `second_read` (`reread`), only the bets that clear the bar again on it,
+    at its prices; the fair stays the cycle's."""
     fee = replay._build("fee", config)
     model = replay._build("sizing", config)
-    account = replay._build("account", config)
     fills = dict(config["fills"])
+    bar = Bar(**config["bar"])
     types = markets_step.contract_types(config["markets"])
     cycle = Cycle(cycle_id, types, replay._build("venue", config))
     now = cycle.now
     priced = price(cycle, config)
-    offers, behind = make_offers(priced, cycle.asks, fee, Bar(**config["bar"]), fills, held, now)
-    bought: dict = {}
-    held = set(held)
-    for order in model.decide(offers, Book(cash=account.cash())) or []:
-        replay._fill(order, behind, bought, held, account, fee, fills, cycle_id, now)
+
+    def buy(markets, asks, when, only=None) -> dict:
+        account = replay._build("account", config)
+        offers, behind = make_offers(markets, asks, fee, bar, fills, held, when)
+        offers = [o for o in offers if only is None or (o.market_id, o.side) in only]
+        bought, taken = {}, set(held)
+        for order in model.decide(offers, Book(cash=account.cash())) or []:
+            replay._fill(order, behind, bought, taken, account, fee, fills, cycle_id, when)
+        return bought
+
+    bought = buy(priced, cycle.asks, now)
+    if second_read and bought:
+        wanted = priced[priced["market_id"].isin({market_id for market_id, _ in bought})]
+        asks, untouched, when = second_read(cycle, wanted)
+        if when - now > MAX_REREAD_AGE:
+            raise NotReady(f"{cycle_id}: second read {(when - now).total_seconds():.0f} s "
+                           "after the first, nothing recorded")
+        again = buy(wanted[wanted["market_id"].isin(untouched)], asks, when, only=set(bought))
+        print(f"  {cycle_id}: {len(again)} of {len(bought)} bet(s) still clear the bar "
+              f"{(when - now).total_seconds():.0f} s later")
+        bought, now = again, when
     return list(bought.values()), now
 
 
@@ -230,34 +299,8 @@ def questions_for(ids: list[str]) -> dict[str, str]:
     return dict(zip(frame["market_id"].astype(str), frame["question"]))
 
 
-def next_new_cycle(now: pd.Timestamp) -> str | None:
-    """The oldest finished session cycle that is fresh and not yet looked at.
-
-    Oldest first, so that when two cycles finish between runs (5-minute ticks
-    after a long hourly one) neither is skipped and bets are recorded in the
-    order the replay would place them."""
-    date = now.strftime("%Y-%m-%d")
-    finished = set(store.runs(date, jobs=("snapshot",))["cycle_id"])
-    done = LAST_CYCLE.read_text().strip() if LAST_CYCLE.exists() else ""
-    fresh = [c for c in store.session_cycles(date) if c in finished and c > done
-             and pd.Timestamp(store.cycle_start(c)) >= now - MAX_BOOK_AGE]
-    return fresh[0] if fresh else None
-
-
-def record() -> int:
-    """Every new cycle, oldest first: with 5-minute ticks two can finish
-    between runs, and skipping one would leave its bets out of the record."""
-    unpatched = store.bars_5m
-    while (cycle_id := next_new_cycle(pd.Timestamp.now(tz="UTC"))) is not None:
-        store.bars_5m = unpatched
-        if not record_cycle(cycle_id):
-            break
-    push(REPO)
-    return 0
-
-
-def record_cycle(cycle_id: str) -> bool:
-    """Price one cycle and append its bets; False if it must wait for the next run."""
+def record_cycle(cycle_id: str) -> None:
+    """Price one cycle, check its bets on a second read and append them."""
     config = configs.load(CONFIG)
     excluded = set(config["markets"].get("exclude_tickers") or [])
     symbols = {u.symbol: u.yf_symbol for u in underlyings() if u.symbol not in excluded}
@@ -270,10 +313,11 @@ def record_cycle(cycle_id: str) -> bool:
     try:
         trial_file = VALIDATION if VALIDATION and cycle_id[:8] < VALIDATION_UNTIL else None
         trial = trial_file.read_text() if trial_file and trial_file.exists() else ""
-        bets, _ = decide(cycle_id, config, market_ids(read_main(REPO)) | market_ids(trial))
-    except NotReady as exc:         # SPY's bars are behind: the next run tries again
+        bets, _ = decide(cycle_id, config, market_ids(read_main(REPO)) | market_ids(trial),
+                         second_read=reread)
+    except NotReady as exc:         # e.g. SPY's bars are behind: the next cycle is minutes away
         print(f"  {exc}", file=sys.stderr)
-        return False
+        return
 
     if bets:
         written_at = pd.Timestamp.now(tz="UTC")
@@ -288,11 +332,9 @@ def record_cycle(cycle_id: str) -> bool:
                 out.write(head + rows)
         else:
             append_to_main(REPO, rows, f"{len(bets)} bet(s) from cycle {cycle_id}")
-    LAST_CYCLE.parent.mkdir(parents=True, exist_ok=True)
-    LAST_CYCLE.write_text(cycle_id)
     left_out = f", left out {' '.join(stale)}" if stale else ""
     print(f"{cycle_id}: {len(bets)} bet(s){' (validation file)' if trial_file else ''}{left_out}")
-    return True
+    push(REPO)
 
 
 # ---------------------------------------------------------------- settlements
@@ -376,10 +418,18 @@ def record_performance(bets: str = BETS, settlements: str = SETTLEMENTS,
 
 
 def main() -> int:
-    try:
-        return record()
-    finally:                 # a failed bet cycle must not hold up the results
-        record_settlements()
+    parser = argparse.ArgumentParser(description="record bets and their results in proof/")
+    parser.add_argument("--cycle", help="the cycle whose bets to record; none: results only")
+    args = parser.parse_args()
+    LOCK.parent.mkdir(parents=True, exist_ok=True)
+    with LOCK.open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)     # both write to `main`; released on exit
+        try:
+            if args.cycle:
+                record_cycle(args.cycle)
+        finally:             # a failed bet cycle must not hold up the results
+            record_settlements()
+    return 0
 
 
 if __name__ == "__main__":

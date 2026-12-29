@@ -40,6 +40,9 @@ def stub(monkeypatch):
     monkeypatch.setattr(options, "collect_options",
                         lambda *a, **k: (ran.__setitem__("options", ran["options"] + 1), {})[1])
     monkeypatch.setattr(jobs, "is_regular_hours", lambda *a, **k: True)
+    monkeypatch.setattr(jobs, "_record_bets", lambda cycle_id: None)
+    import live
+    monkeypatch.setattr(live, "collect_live", lambda *a, **k: {})
     return ran
 
 

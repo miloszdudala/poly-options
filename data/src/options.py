@@ -12,7 +12,9 @@ import re
 from config import Underlying, markets_cfg, underlyings_cfg
 from levels import StrikeFilter, tracked_deadlines
 from storage import raw_enabled, write_raw, write_table
-from util import Http, get_logger, market_tz, now_utc, parse_iso, utc_iso, yf_pause
+from util import (
+    Http, get_logger, market_tz, now_utc, parse_iso, steady_seconds, utc_iso, yf_pause,
+)
 
 log = get_logger("options")
 
@@ -403,8 +405,10 @@ def fetch_yfinance(und: Underlying, cycle_id: str, failures: list,
 
 
 def collect_options(http: Http, underlyings: list[Underlying], cycle_id: str,
-                    include_yfinance: bool | None = None) -> dict:
-    """Collect option chains; failures are isolated per underlying.
+                    include_yfinance: bool | None = None,
+                    max_seconds: float | None = None) -> dict:
+    """Collect option chains; failures are isolated per underlying. After
+    `max_seconds` no further ticker is asked for: the books wait for this.
 
     Cboe was the per-cycle source until it was blocked on 2026-11-20: all 25
     tickers in ~29 s, with bid/ask sizes, greeks and per-contract quote times.
@@ -426,7 +430,11 @@ def collect_options(http: Http, underlyings: list[Underlying], cycle_id: str,
     spot_rows: list[dict] = []
     per_source = {"cboe": 0, "nasdaq": 0, "yfinance": 0}
 
-    for und in underlyings:
+    started = steady_seconds()
+    for n, und in enumerate(underlyings):
+        if max_seconds and steady_seconds() - started > max_seconds:
+            log.warning("options: out of time, %d tickers not asked for", len(underlyings) - n)
+            break
         spot = None
         for name, fetch in feeds:
             try:

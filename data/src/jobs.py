@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import subprocess
 import sys
 import time
 import traceback
+from pathlib import Path
 
 from config import ensure_dirs, markets_cfg, underlyings
 from storage import read_meta, write_failures, write_meta, write_run_summary
@@ -20,6 +22,10 @@ from util import (
 )
 
 log = get_logger("jobs")
+
+REPO = Path(__file__).resolve().parents[2]
+# The options come before the books, so a slow source may not cost the books.
+OPTIONS_MAX_SECONDS = 180
 
 
 class Run:
@@ -112,42 +118,37 @@ def job_snapshot(run: Run) -> None:
     run.counts.update(refresh_events(run.http, run.cycle_id))
     markets = tracked_markets() or markets
 
+    # Options first (since 2026-12-29): the chain is ~15 min delayed anyway, and
+    # with it already stored a bet can be decided the moment the books are read.
     # Live prices immediately before the books: never newer than any book,
     # and only seconds older (live.py says why).
-    if is_regular_hours():
+    in_hours = is_regular_hours()
+    if in_hours:
         from live import collect_live
+        if not run.out_of_time():
+            run.counts.update(collect_options(run.http, underlyings(with_options_only=True),
+                                              run.cycle_id, max_seconds=OPTIONS_MAX_SECONDS))
         run.counts.update(collect_live(run.http, run.cycle_id))
+    else:
+        run.note("outside US regular hours: options skipped")
 
     book_stats, _books = collect_books(run.http, markets, run.cycle_id)
     run.counts.update(book_stats)
+    if in_hours and book_stats.get("levels"):
+        _record_bets(run.cycle_id)
 
     # Each phase writes its own table before the next starts, so abandoning the
     # rest of the run keeps everything already collected.
     if run.out_of_time():
-        run.note("deadline hit after polymarket books: kalshi and options skipped")
+        run.note("deadline hit after polymarket books: recheck and kalshi skipped")
         run.status = "truncated"
         return
 
     # The second read of the same books, ~30 s on, before anything slower.
-    # Options took 110 s on 2026-10-16 17:00Z, which put a recheck placed after
-    # them two minutes out: longer than a trader needs to act.
     _recheck_books(run, markets, steady_seconds())
 
     if run.out_of_time():
-        run.note("deadline hit after the book recheck: options and kalshi skipped")
-        run.status = "truncated"
-        return
-
-    # Options before the hourly Kalshi pass (~90 s), so the chain lands as
-    # close to the books it is compared with as it can.
-    if is_regular_hours():
-        run.counts.update(collect_options(run.http, underlyings(with_options_only=True),
-                                          run.cycle_id))
-    else:
-        run.note("outside US regular hours: options skipped")
-
-    if run.out_of_time():
-        run.note("deadline hit after options: kalshi skipped")
+        run.note("deadline hit after the book recheck: kalshi skipped")
         run.status = "truncated"
         return
 
@@ -161,6 +162,20 @@ def job_snapshot(run: Run) -> None:
         run.note(f"kalshi cadence: {why}")
 
     _intraday_discovery(run)
+
+
+def _record_bets(cycle_id: str) -> None:
+    """Start the bet recorder on this cycle and carry on collecting. Its own
+    session: launchd must not end it if this job exits first."""
+    logs = REPO / "data" / "logs"
+    try:
+        with (logs / "launchd-recordbets.out").open("a") as out, \
+                (logs / "launchd-recordbets.err").open("a") as err:
+            subprocess.Popen([sys.executable, str(REPO / "model" / "record_bets.py"),
+                              "--cycle", cycle_id],
+                             cwd=REPO, stdout=out, stderr=err, start_new_session=True)
+    except OSError as exc:          # recording must never cost the collector a cycle
+        log.error("bet recorder did not start: %s", exc)
 
 
 def _pause(seconds: float) -> None:

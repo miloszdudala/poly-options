@@ -5,11 +5,9 @@
     <key>Label</key>
     <string>com.polyoptions.recordbets</string>
 
-    <!-- Adds bets and their results to proof/ on main and pushes.
-         Every five minutes because a snapshot takes two to seven minutes and a
-         bet should be pushed as soon as it finishes; a run records every cycle
-         finished since the last one, oldest first. With no new cycle it only
-         looks up the open bets' results. -->
+    <!-- Adds the open bets' results to proof/ on main and pushes. The bets
+         themselves are recorded by the snapshot job, which starts the same
+         script with its cycle as soon as the books are read. -->
     <key>ProgramArguments</key>
     <array>
         <string>__REPO__/.venv/bin/python</string>
