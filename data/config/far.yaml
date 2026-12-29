@@ -1,0 +1,24 @@
+# Long-dated price markets, read by data/src/far.py (a lane of its own: see there).
+min_days: 20
+max_days: 800
+# An event is kept when its title speaks of a price (`title`) and of an asset
+# below, and the five-minute collector does not already read it.
+title: 'hit \$|price will|all.time high|bear market|correction|market cap above|largest company|(close|closes|above|below) .*\$'
+skip: '\bIPO\b'
+# Words in the title -> where the asset's options are. Yahoo is also the source
+# of the live bets' options, so its chains are asked for only at these hours of
+# the New York day, and only the expiries on either side of each deadline.
+yahoo_hours: [10, 12, 14, 15]
+assets:
+  SPX:  {words: 'S&P ?500|\bSPX\b', yahoo: ['^SPX']}
+  NDX:  {words: 'nasdaq', yahoo: ['^NDX']}
+  BTC:  {words: 'bitcoin', deribit: BTC}
+  ETH:  {words: 'ethereum', deribit: ETH}
+  SOL:  {words: 'solana', deribit: USDC}
+  XRP:  {words: '\bXRP\b', deribit: USDC}
+  HYPE: {words: 'hyperliquid', deribit: USDC}
+  USO:  {words: 'crude oil', yahoo: [USO]}
+  GLD:  {words: '\bgold\b', yahoo: [GLD]}
+  SLV:  {words: '\bsilver\b', yahoo: [SLV]}
+  NVDA: {words: '\bnvidia\b', yahoo: [NVDA]}
+  TOP:  {words: 'largest company', yahoo: [NVDA, AAPL, MSFT, GOOGL]}

@@ -126,5 +126,5 @@ def test_the_installer_waits_for_launchd_and_never_calls_a_refused_job_installed
                           env={"HOME": str(tmp_path), "PATH": f"{tools}:/usr/bin:/bin"})
     assert done.returncode == code
     assert (done.stdout.count("installed com.polyoptions.") == calls.read_text().count("loaded")
-            == (0 if code else 3))
+            == (0 if code else 4))
     assert ("NOT running" in done.stderr) is bool(code)

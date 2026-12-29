@@ -32,6 +32,7 @@ python3 -m venv .venv
 .venv/bin/python data/src/jobs.py discover    # find tracked markets (~60 s)
 .venv/bin/python data/src/jobs.py snapshot    # books now (+ options in US hours)
 .venv/bin/python data/src/jobs.py daily       # rates, bars, dividends, earnings
+.venv/bin/python data/src/far.py              # long-dated markets (~60 s)
 ```
 
 `snapshot` and `daily` skip themselves outside their cadence (off-hour ticks,
@@ -55,7 +56,7 @@ Cadence:
 | every 5 min, 09:30–16:00 ET on NYSE sessions | option chains, spot, Polymarket books, then the bet recorder; every tracked event re-read by slug (new barriers, outcomes) |
 | once per session, after the first tick's books and options | full Polymarket discovery walk (`discovery.intraday_interval_minutes`); resumes across ticks if the budget runs out |
 | ~hourly within the session | Kalshi books (chosen for the distant expiries, on the view that they do not move faster *(unapproved)*; the daily Kalshi types are priced on these hourly books) |
-| outside the session | **nothing** |
+| outside the session | **nothing**, except the long-dated markets below |
 | 17:30 ET, trading days | discovery, metadata, rates, dividends, earnings, bars, price history |
 
 Nothing is collected outside the NYSE regular session. The venues do keep
@@ -63,6 +64,19 @@ trading overnight and at weekends, but no option chain is quoted then, so an
 off-hours book row has nothing to be compared against - which is the only reason
 this dataset exists. `schedule.collect_offhours: true` restores hourly off-hours
 snapshots.
+
+### Long-dated markets are a lane of their own
+
+`data/src/far.py` reads price markets that end in 20 to 800 days ("will Bitcoin
+hit $100k by June 30?") and the options they can be compared with, at three
+minutes past every hour, day and night. It has its own job
+(`com.polyoptions.far`), settings (`data/config/far.yaml`) and tables (`far_*`),
+and shares none of them with the cycle the bets are made on. Nothing reads those
+tables yet: they are collected to decide later. To stop it alone:
+
+```bash
+launchctl bootout gui/$UID/com.polyoptions.far && rm ~/Library/LaunchAgents/com.polyoptions.far.plist
+```
 
 ### The machine has to be awake for that window
 

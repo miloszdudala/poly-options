@@ -11,7 +11,7 @@ set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 AGENTS="$HOME/Library/LaunchAgents"
-LABELS=(com.polyoptions.snapshot com.polyoptions.daily com.polyoptions.recordbets)
+LABELS=(com.polyoptions.snapshot com.polyoptions.daily com.polyoptions.recordbets com.polyoptions.far)
 
 uninstall() {
     for label in "${LABELS[@]}"; do
@@ -38,6 +38,7 @@ fi
 echo "repo:        $REPO"
 echo "daily job:   every hour (job itself runs once a session, from 17:30 New York)"
 echo "snapshot:    every 5 min (job itself skips off-hour ticks and holidays)"
+echo "far:         every hour, long-dated markets (collected only, no bets)"
 
 mkdir -p "$AGENTS" "$REPO/data/logs"
 
