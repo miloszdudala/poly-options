@@ -18,7 +18,8 @@ import util
 @pytest.fixture
 def stub(monkeypatch):
     """Neutralise every network phase; record which ones ran."""
-    ran = {"books": 0, "kalshi": 0, "options": 0, "tables": [], "slept": []}
+    ran = {"books": 0, "kalshi": 0, "options": 0, "tables": [], "slept": [], "order": [],
+           "levels": 3}
     monkeypatch.setattr(jobs, "_markets_for_books", lambda run: [])
     import poly_discover
     import poly_events
@@ -31,18 +32,21 @@ def stub(monkeypatch):
     def books(*a, table="poly_books", **k):
         ran["books"] += 1
         ran["tables"].append(table)
-        return {}, {}
+        ran["order"].append(table)
+        return {"levels": ran["levels"]}, {}
     monkeypatch.setattr(poly_books, "collect_books", books)
     monkeypatch.setattr(jobs, "_pause", lambda s: ran["slept"].append(s))
     monkeypatch.setattr(kalshi, "collect",
                         lambda *a, **k: (ran.__setitem__("kalshi", ran["kalshi"] + 1), {})[1])
     import options
     monkeypatch.setattr(options, "collect_options",
-                        lambda *a, **k: (ran.__setitem__("options", ran["options"] + 1), {})[1])
+                        lambda *a, **k: (ran.__setitem__("options", ran["options"] + 1),
+                                         ran["order"].append("options"), {})[2])
     monkeypatch.setattr(jobs, "is_regular_hours", lambda *a, **k: True)
-    monkeypatch.setattr(jobs, "_record_bets", lambda cycle_id: None)
+    monkeypatch.setattr(jobs, "_record_bets",
+                        lambda cycle_id: ran["order"].append(f"bets {cycle_id}"))
     import live
-    monkeypatch.setattr(live, "collect_live", lambda *a, **k: {})
+    monkeypatch.setattr(live, "collect_live", lambda *a, **k: (ran["order"].append("live"), {})[1])
     return ran
 
 
@@ -103,3 +107,18 @@ def test_http_stops_retrying_past_the_deadline():
     got = http.get("https://clob.polymarket.com/book", venue="polymarket", identifier="x")
     assert got is None
     assert http.failures and "deadline" in http.failures[0]["error"]
+
+
+def test_bets_are_recorded_right_after_the_books_from_options_read_before_them(stub):
+    run = jobs.Run("snapshot")
+    jobs.job_snapshot(run)
+    assert stub["order"] == ["options", "live", "poly_books", f"bets {run.cycle_id}",
+                             "poly_books_recheck"]
+
+
+@pytest.mark.parametrize("in_hours,levels", [(False, 3), (True, 0)])
+def test_no_bets_are_recorded_out_of_hours_or_without_books(stub, monkeypatch, in_hours, levels):
+    monkeypatch.setattr(jobs, "is_regular_hours", lambda *a, **k: in_hours)
+    stub["levels"] = levels
+    jobs.job_snapshot(jobs.Run("snapshot"))
+    assert not [step for step in stub["order"] if step.startswith("bets")]
