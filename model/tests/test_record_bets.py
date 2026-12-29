@@ -77,11 +77,32 @@ def test_a_ticker_with_stale_bars_is_behind():
     assert rb.tickers_behind(today, ["META", "AAPL", "MSFT"], stamp) == ["AAPL", "MSFT"]
 
 
-def test_todays_bars_win_an_overlap_with_the_store():
+def test_fresh_bars_win_an_overlap_with_the_store():
     when = pd.Timestamp("2026-11-06T15:00:00Z")
     stored = pd.DataFrame({"symbol": ["META"], "bar_time": [when], "open": [1.0]})
-    today = pd.DataFrame({"symbol": ["META"], "bar_time": [when], "open": [2.0]})
-    assert rb.bars_with_today(stored, today)["open"].tolist() == [2.0]
+    fresh = pd.DataFrame({"symbol": ["META"], "bar_time": [when], "open": [2.0]})
+    assert rb.bars_with_recent(stored, fresh)["open"].tolist() == [2.0]
+
+
+def test_a_touch_of_the_day_before_is_seen_without_that_days_bars_in_the_store(monkeypatch):
+    """Monday's bars reach the store with Monday evening's daily job. The laptop
+    slept through it, and on Tuesday the barrier Monday printed looked untouched."""
+    import store
+    from types import SimpleNamespace
+    from zoneinfo import ZoneInfo
+
+    opens = pd.to_datetime(["2026-12-21 10:00", "2026-12-22 10:00"]).tz_localize(ZoneInfo("America/New_York"))
+    week = pd.DataFrame({"Open": 100.0, "High": [111.0, 101.0], "Low": 99.0, "Close": 100.0}, index=opens)
+    yahoo = SimpleNamespace(Ticker=lambda s: SimpleNamespace(
+        history=lambda period, **_: week.tail(int(period.removesuffix("d")))))
+    monkeypatch.setitem(__import__("sys").modules, "yfinance", yahoo)
+    stored = pd.DataFrame({"symbol": ["X"], "bar_time": [pd.Timestamp("2026-12-18T15:00:00Z")],
+                           "open": [100.0], "high": [101.0], "low": [99.0], "close": [100.0]})
+    bars = rb.bars_with_recent(stored, rb.fetch_recent_bars({"X": "X"}))
+    monkeypatch.setattr(store, "session_bars_5m", lambda s: bars)
+    monkeypatch.setattr(store, "session_bars_1h", lambda s: bars.iloc[0:0])
+    monkeypatch.setattr(store, "daily_bars_asof", lambda s, t: bars.iloc[0:0])
+    assert store.touched_between("X", 110.0, True, "2026-12-21T05:00:00Z", "2026-12-22T15:30:00Z")
 
 
 BET = ["2026-11-06 15:53:55", "2026-11-06 15:45:20", "2026-11-06 21:00:00", "m1", "Hit $640?",

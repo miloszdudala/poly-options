@@ -30,8 +30,8 @@ The commit goes straight onto `main` without touching the checkout, so the
 record keeps going whatever branch is checked out.
 
 The pricing is the replay's, with one difference the session forces: the
-collector fetches 5-minute bars after the close, so this fetches today's bars
-itself, in memory. Without them today's touches are invisible. A ticker whose
+collector fetches 5-minute bars after the close, so this fetches the last days'
+bars itself, in memory. Without them recent touches are invisible. A ticker whose
 bars have not reached the cycle is left out of it. Nothing is written to the
 stores, so simulation results cannot move.
 """
@@ -178,14 +178,17 @@ def push(repo: Path) -> None:
 # ------------------------------------------------------------------ live bars
 
 
-def fetch_todays_bars(symbols: dict[str, str]) -> pd.DataFrame:
-    """Today's 5-minute bars from the collector's source, in the store's shape."""
+def fetch_recent_bars(symbols: dict[str, str]) -> pd.DataFrame:
+    """The last five sessions' 5-minute bars from the collector's source, in the
+    store's shape. Not only today's: a session's bars reach the store with that
+    evening's daily job, and when the laptop slept through it (21 December's
+    came after the session of the 22nd) a touch of the day before is invisible."""
     import yfinance as yf
 
     frames = []
     for symbol, yf_symbol in symbols.items():
         try:
-            bars = yf.Ticker(yf_symbol).history(period="1d", interval="5m", auto_adjust=False)
+            bars = yf.Ticker(yf_symbol).history(period="5d", interval="5m", auto_adjust=False)
         except Exception as exc:     # one bad ticker must not lose the other bets
             print(f"  bars failed for {symbol}: {exc}", file=sys.stderr)
             continue
@@ -198,19 +201,19 @@ def fetch_todays_bars(symbols: dict[str, str]) -> pd.DataFrame:
     return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
 
 
-def bars_with_today(stored: pd.DataFrame, today: pd.DataFrame) -> pd.DataFrame:
-    """The stored bars plus today's, the fresh fetch winning any overlap."""
-    if today.empty:
+def bars_with_recent(stored: pd.DataFrame, recent: pd.DataFrame) -> pd.DataFrame:
+    """The stored bars plus the recent ones, the fresh fetch winning any overlap."""
+    if recent.empty:
         return stored
-    both = pd.concat([stored, today], ignore_index=True)
+    both = pd.concat([stored, recent], ignore_index=True)
     return (both.drop_duplicates(subset=["symbol", "bar_time"], keep="last")
                 .sort_values(["bar_time", "symbol"], kind="stable")
                 .reset_index(drop=True))
 
 
-def tickers_behind(today: pd.DataFrame, symbols: list[str], stamp: pd.Timestamp) -> list[str]:
+def tickers_behind(recent: pd.DataFrame, symbols: list[str], stamp: pd.Timestamp) -> list[str]:
     """The tickers whose bars have not reached this cycle."""
-    newest = today.groupby("symbol")["bar_time"].max() if len(today) else pd.Series(dtype=object)
+    newest = recent.groupby("symbol")["bar_time"].max() if len(recent) else pd.Series(dtype=object)
     return [s for s in symbols if s not in newest.index or newest[s] < stamp - BARS_LAG]
 
 
@@ -304,11 +307,11 @@ def record_cycle(cycle_id: str) -> None:
     config = configs.load(CONFIG)
     excluded = set(config["markets"].get("exclude_tickers") or [])
     symbols = {u.symbol: u.yf_symbol for u in underlyings() if u.symbol not in excluded}
-    today = fetch_todays_bars(symbols)
-    stale = tickers_behind(today, list(symbols), pd.Timestamp(store.cycle_start(cycle_id)))
+    recent = fetch_recent_bars(symbols)
+    stale = tickers_behind(recent, list(symbols), pd.Timestamp(store.cycle_start(cycle_id)))
     config["markets"]["exclude_tickers"] = sorted(excluded | set(stale))
     stored = store.bars_5m()
-    store.bars_5m = lambda: bars_with_today(stored, today)   # this process only
+    store.bars_5m = lambda: bars_with_recent(stored, recent)   # this process only
 
     try:
         trial_file = VALIDATION if VALIDATION and cycle_id[:8] < VALIDATION_UNTIL else None
