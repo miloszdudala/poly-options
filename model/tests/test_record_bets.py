@@ -296,3 +296,24 @@ def test_a_touch_between_the_reads_is_seen(kind, level, live, touched):
     from types import SimpleNamespace
     market = SimpleNamespace(contract_type=kind, level=level, day_high=108.0, day_low=92.0)
     assert rb.touched_since(market, dict(zip(("last_price", "high", "low"), live))) is touched
+
+
+def test_without_a_first_live_read_a_high_beyond_the_barrier_counts_as_touched():
+    """One cycle came without Tiingo rows: its frame has no `day_high` at all."""
+    from types import SimpleNamespace
+    market = SimpleNamespace(contract_type="hit_up", level=110.0)
+    live = {"last_price": 105.0, "low": 95.0}
+    assert rb.touched_since(market, {**live, "high": 111.0}) is True
+    assert rb.touched_since(market, {**live, "high": 108.0}) is False
+
+
+def test_a_push_that_hangs_is_given_up_and_left_for_the_next_run(monkeypatch, capsys):
+    """It holds the lock every later cycle waits for."""
+    def git(repo, *args, timeout=None, **kwargs):
+        if args[0] == "push":
+            assert timeout and timeout <= 60
+            raise rb.subprocess.TimeoutExpired("git push", timeout)
+        return "1"                                         # main is one commit ahead
+    monkeypatch.setattr(rb, "git", git)
+    rb.push("anywhere")
+    assert "will retry" in capsys.readouterr().err

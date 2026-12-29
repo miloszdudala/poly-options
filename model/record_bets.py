@@ -96,6 +96,7 @@ VALIDATION_UNTIL = "20261228"
 # compared with it (the laptop slept, the network hung) and nothing is recorded.
 MAX_REREAD_AGE = pd.Timedelta(minutes=2)
 REREAD_SECONDS = 15                                    # budget for the second read
+PUSH_SECONDS = 30                                      # a hung push would hold LOCK for good
 MARKET_ID_COLUMN = 3
 SETTLED_ID_COLUMN = 2
 GAMMA_BATCH = 100
@@ -130,9 +131,11 @@ def market_ids(text: str, column: int = MARKET_ID_COLUMN) -> set[str]:
 # ------------------------------------------------------------------------ git
 
 
-def git(repo: Path, *args: str, stdin: str | None = None, env: dict | None = None) -> str:
+def git(repo: Path, *args: str, stdin: str | None = None, env: dict | None = None,
+        timeout: float | None = None) -> str:
     done = subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True,
-                          text=True, input=stdin, env={**os.environ, **(env or {})})
+                          text=True, input=stdin, env={**os.environ, **(env or {})},
+                          timeout=timeout)
     return done.stdout.strip()
 
 
@@ -170,9 +173,9 @@ def push(repo: Path) -> None:
     if git(repo, "rev-list", "--count", "origin/main..main") == "0":
         return
     try:
-        git(repo, "push", "-q", "origin", "main")
-    except subprocess.CalledProcessError as exc:
-        print(f"  push failed, will retry: {exc.stderr}", file=sys.stderr)
+        git(repo, "push", "-q", "origin", "main", timeout=PUSH_SECONDS)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+        print(f"  push failed, will retry: {exc.stderr or exc}", file=sys.stderr)
 
 
 # ------------------------------------------------------------------ live bars
@@ -251,7 +254,8 @@ def touched_since(market, live: dict) -> bool:
     up = market.contract_type == "hit_up"
     sign = 1 if up else -1
     level = sign * market.level
-    extreme, before = live["high" if up else "low"], getattr(market, "day_high" if up else "day_low")
+    extreme = live["high" if up else "low"]          # `before` is missing without a first live read
+    before = getattr(market, "day_high" if up else "day_low", float("nan"))
     return bool(sign * live["last_price"] >= level
                 or (extreme is not None and sign * extreme >= level
                     and not sign * before >= level))
