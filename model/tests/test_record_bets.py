@@ -317,3 +317,86 @@ def test_a_push_that_hangs_is_given_up_and_left_for_the_next_run(monkeypatch, ca
     monkeypatch.setattr(rb, "git", git)
     rb.push("anywhere")
     assert "will retry" in capsys.readouterr().err
+
+
+def test_the_second_read_never_switches_to_the_other_side_of_a_market(cycle_with_bets):
+    """The side chosen on the first read is gone and the other one nearly free."""
+    cycle_id, config, first, _ = cycle_with_bets
+    chosen = {(b.market_id, 0 if b.side == "YES" else 1) for b in first}
+
+    def sides_reversed(cycle, wanted):
+        asks, ids, when = _second_read()(cycle, wanted)
+        was_chosen = [pair in chosen for pair in zip(asks["market_id"], asks["outcome_index"])]
+        return asks.assign(price=[0.99 if c else 0.02 for c in was_chosen]), ids, when
+    assert rb.decide(cycle_id, config, set(), second_read=sides_reversed)[0] == []
+
+
+def test_the_second_read_takes_the_asks_of_the_untouched_markets_only(monkeypatch):
+    from types import SimpleNamespace
+    books = pd.DataFrame({"market_id": ["1", "1", "2", "2"], "outcome_index": [0, 1, 0, 1],
+                          "token_id": ["1Y", "1N", "2Y", "2N"]})
+    wanted = pd.DataFrame({"market_id": ["1", "2"], "ticker": ["NVDA", "PLTR"], "level": 110.0,
+                           "contract_type": "hit_up", "day_high": 108.0, "day_low": 95.0})
+    live = [{"symbol": "NVDA", "last_price": 105.0, "high": 108.0, "low": 95.0},
+            {"symbol": "PLTR", "last_price": 105.0, "high": 110.5, "low": 95.0}]
+    asked = []
+
+    class FakeHttp:
+        def __init__(self, deadline):
+            pass
+
+        def post(self, url, json, **kwargs):
+            asked.extend(row["token_id"] for row in json)
+            return [{"asset_id": row["token_id"], "timestamp": "1767020000000",
+                     "bids": [{"price": "0.30", "size": "50"}],
+                     "asks": [{"price": "0.42", "size": "50"}, {"price": "0.40", "size": "50"}]}
+                    for row in json]
+
+    monkeypatch.setattr(rb, "Http", FakeHttp)
+    monkeypatch.setattr(rb, "fetch_live", lambda http, cycle_id: live)
+    asks, untouched, _ = rb.reread(SimpleNamespace(id="c", books=books), wanted)
+    assert untouched == {"1"} and sorted(asked) == ["1N", "1Y"]          # PLTR reached 110
+    assert set(asks["market_id"]) == {"1"} and set(asks["price"]) == {0.40, 0.42}
+
+
+@pytest.fixture
+def recorder(cycle_with_bets, monkeypatch):
+    """`record_cycle` on the synthetic store, with nothing fetched, committed or pushed."""
+    import store
+    cycle_id, _, first, _ = cycle_with_bets
+    table, written = {"text": ""}, []
+    fresh = store.bars_5m().copy()
+    monkeypatch.setattr(store, "bars_5m", store.bars_5m)       # record_cycle replaces it
+    monkeypatch.setattr(rb, "CONFIG", "mvp")
+    monkeypatch.setattr(rb, "VALIDATION", None)
+    monkeypatch.setattr(rb, "fetch_recent_bars", lambda symbols: fresh)
+    monkeypatch.setattr(rb, "read_main", lambda *a, **k: table["text"])
+    monkeypatch.setattr(rb, "reread", _second_read())
+    monkeypatch.setattr(rb, "git", lambda *a, **k: "abc123")
+    monkeypatch.setattr(rb, "push", lambda repo: None)
+    monkeypatch.setattr(rb, "questions_for", lambda ids: {})   # made-up markets have no wording
+    monkeypatch.setattr(rb, "append_to_main", lambda repo, rows, message, *a: written.append(rows))
+
+    def record(text="", bars=None):
+        table["text"], written[:] = text, []
+        if bars is not None:
+            monkeypatch.setattr(rb, "fetch_recent_bars", lambda symbols: bars)
+        rb.record_cycle(cycle_id)
+        return {(row[3], row[5]) for row in rb.table_rows("".join(written))}
+    return record, first, fresh
+
+
+def test_a_cycles_bets_are_written_and_a_market_already_bet_on_is_not_bought_again(recorder):
+    record, first, _ = recorder
+    rows = record()
+    assert rows == {(b.market_id, b.side) for b in first}
+    held = rb.table_row(first[0], "2026-09-16T14:00:00Z", "abc", "held")
+    assert record(held) == {(b.market_id, b.side) for b in first[1:]}
+
+
+def test_a_ticker_whose_bars_are_behind_is_left_out(recorder):
+    record, first, fresh = recorder
+    behind = {b.ticker for b in first[:1]}
+    late = fresh["symbol"].isin(behind) & (fresh["bar_time"] >= pd.Timestamp("2026-09-16T00:00Z"))
+    assert record(bars=fresh[~late]) == {(b.market_id, b.side) for b in first
+                                         if b.ticker not in behind}
