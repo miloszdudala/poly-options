@@ -49,9 +49,10 @@
     <key>StandardErrorPath</key>
     <string>__REPO__/data/logs/launchd-snapshot.err</string>
 
+    <!-- Not Background: the bet recorder it starts inherits the priority, took
+         48 s there against 11 s at Standard (2026-12-29), and drops a cycle's
+         bets when their second read comes 2 minutes after the first. -->
     <key>ProcessType</key>
-    <string>Background</string>
-    <key>LowPriorityIO</key>
-    <true/>
+    <string>Standard</string>
 </dict>
 </plist>

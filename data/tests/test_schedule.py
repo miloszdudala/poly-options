@@ -6,6 +6,8 @@ off-hours book row has nothing to compare with. `schedule.collect_offhours`
 turns the old hourly off-hours sampling back on.
 """
 import datetime as dt
+import plistlib
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -62,3 +64,12 @@ def test_offhours_flag_restores_hourly_sampling(monkeypatch):
     evening = dt.datetime(2026, 9, 16, 20, 0, tzinfo=ET)
     assert should_run_snapshot(evening.astimezone(UTC))[0] is True
     assert should_run_snapshot(evening.replace(minute=30).astimezone(UTC))[0] is False
+
+
+@pytest.mark.parametrize("job", ["snapshot", "recordbets"])
+def test_the_jobs_behind_the_bets_do_not_run_in_the_background(job):
+    """A bet is dropped when its second read comes 2 minutes after the first,
+    and a background recorder needs most of that to price the cycle."""
+    folder = Path(__file__).resolve().parents[2] / "scheduling"
+    settings = plistlib.loads((folder / f"com.polyoptions.{job}.plist").read_bytes())
+    assert settings["ProcessType"] == "Standard" and not settings.get("LowPriorityIO")

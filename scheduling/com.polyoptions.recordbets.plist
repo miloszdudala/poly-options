@@ -34,7 +34,8 @@
     <key>StandardErrorPath</key>
     <string>__REPO__/data/logs/launchd-recordbets.err</string>
 
+    <!-- Not Background: it holds the lock the bets of a cycle wait for. -->
     <key>ProcessType</key>
-    <string>Background</string>
+    <string>Standard</string>
 </dict>
 </plist>
